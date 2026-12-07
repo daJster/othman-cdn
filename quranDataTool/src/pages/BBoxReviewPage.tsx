@@ -4,8 +4,8 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  ChevronsUpDown,
-  Check,
+  Lock,
+  LockOpen,
   RotateCcw,
   Shuffle,
 } from 'lucide-react'
@@ -13,13 +13,14 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
-  Drawer,
-  DrawerContent,
-  DrawerDescription,
-  DrawerHeader,
-  DrawerTitle,
-  DrawerTrigger,
-} from '@/components/ui/drawer'
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { Slider } from '@/components/ui/slider'
 import { Spinner } from '@/components/ui/spinner'
@@ -31,7 +32,6 @@ import {
   loadJSON,
   pageImageUrl,
   preloadImage,
-  type Edition,
   type EditionMap,
   type PageBBoxMap,
 } from '@/lib/cdn'
@@ -50,11 +50,22 @@ export default function BBoxReviewPage() {
   const editions = editionsState.data
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
-  const [editionDrawerOpen, setEditionDrawerOpen] = useState(false)
   const [requestedPage, setRequestedPage] = useState<number | null>(null)
   const [scaleX, setScaleX] = useState(SCALE_DEFAULT)
   const [scaleY, setScaleY] = useState(SCALE_DEFAULT)
+  const [locked, setLocked] = useState(false)
+  const [lockedRatio, setLockedRatio] = useState(1)
   const [shuffleSeed, setShuffleSeed] = useState(0)
+
+  const toggleLock = () => {
+    if (!locked) setLockedRatio(scaleY / scaleX)
+    setLocked(!locked)
+  }
+
+  const setUniformScale = (value: number) => {
+    setScaleX(value)
+    setScaleY(clamp(Math.round(value * lockedRatio), SCALE_MIN, SCALE_MAX))
+  }
 
   const editionKeys = editions ? Object.keys(editions) : []
   const activeKey =
@@ -118,11 +129,6 @@ export default function BBoxReviewPage() {
     return () => window.removeEventListener('keydown', onKey)
   }, [edition, page])
 
-  const selectEdition = (key: string) => {
-    setSelectedKey(key)
-    setEditionDrawerOpen(false)
-  }
-
   if (editionsState.error) {
     return (
       <div className="p-6">
@@ -157,13 +163,11 @@ export default function BBoxReviewPage() {
         <h1 className="text-sm font-semibold tracking-tight">BBox review</h1>
         <Separator orientation="vertical" className="h-5" />
 
-        <EditionDrawer
+        <EditionSelect
           editions={editions}
           editionKeys={editionKeys}
           activeKey={activeKey}
-          open={editionDrawerOpen}
-          onOpenChange={setEditionDrawerOpen}
-          onSelect={selectEdition}
+          onSelect={setSelectedKey}
         />
 
         <div className="ml-auto flex items-center gap-2">
@@ -194,30 +198,59 @@ export default function BBoxReviewPage() {
       </header>
 
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b px-4 py-2.5 text-sm">
-        <label className="flex items-center gap-3">
-          <span className="w-14 text-muted-foreground">Width</span>
-          <Slider
-            className="w-44"
-            min={SCALE_MIN}
-            max={SCALE_MAX}
-            step={1}
-            value={[scaleX]}
-            onValueChange={([v]) => setScaleX(v)}
-          />
-          <span className="w-12 text-right tabular-nums">{scaleX}%</span>
-        </label>
-        <label className="flex items-center gap-3">
-          <span className="w-14 text-muted-foreground">Height</span>
-          <Slider
-            className="w-44"
-            min={SCALE_MIN}
-            max={SCALE_MAX}
-            step={1}
-            value={[scaleY]}
-            onValueChange={([v]) => setScaleY(v)}
-          />
-          <span className="w-12 text-right tabular-nums">{scaleY}%</span>
-        </label>
+        {locked ? (
+          <label className="flex items-center gap-3">
+            <span className="w-14 text-muted-foreground">Scale</span>
+            <Slider
+              className="w-44"
+              min={SCALE_MIN}
+              max={SCALE_MAX}
+              step={1}
+              value={[scaleX]}
+              onValueChange={([v]) => setUniformScale(v)}
+            />
+            <span className="w-24 text-right tabular-nums">
+              {scaleX}% × {scaleY}%
+            </span>
+          </label>
+        ) : (
+          <>
+            <label className="flex items-center gap-3">
+              <span className="w-14 text-muted-foreground">Width</span>
+              <Slider
+                className="w-44"
+                min={SCALE_MIN}
+                max={SCALE_MAX}
+                step={1}
+                value={[scaleX]}
+                onValueChange={([v]) => setScaleX(v)}
+              />
+              <span className="w-12 text-right tabular-nums">{scaleX}%</span>
+            </label>
+            <label className="flex items-center gap-3">
+              <span className="w-14 text-muted-foreground">Height</span>
+              <Slider
+                className="w-44"
+                min={SCALE_MIN}
+                max={SCALE_MAX}
+                step={1}
+                value={[scaleY]}
+                onValueChange={([v]) => setScaleY(v)}
+              />
+              <span className="w-12 text-right tabular-nums">{scaleY}%</span>
+            </label>
+          </>
+        )}
+        <Button
+          variant={locked ? 'secondary' : 'ghost'}
+          size="icon"
+          aria-label={locked ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
+          aria-pressed={locked}
+          title={locked ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
+          onClick={toggleLock}
+        >
+          {locked ? <Lock /> : <LockOpen />}
+        </Button>
         <Button
           variant="ghost"
           size="icon"
@@ -226,6 +259,7 @@ export default function BBoxReviewPage() {
           onClick={() => {
             setScaleX(SCALE_DEFAULT)
             setScaleY(SCALE_DEFAULT)
+            if (locked) setLockedRatio(1)
           }}
         >
           <RotateCcw />
@@ -274,68 +308,41 @@ export default function BBoxReviewPage() {
   )
 }
 
-type EditionDrawerProps = {
+type EditionSelectProps = {
   editions: EditionMap
   editionKeys: string[]
   activeKey: string | null
-  open: boolean
-  onOpenChange: (open: boolean) => void
   onSelect: (key: string) => void
 }
 
-function EditionDrawer({
+function EditionSelect({
   editions,
   editionKeys,
   activeKey,
-  open,
-  onOpenChange,
   onSelect,
-}: EditionDrawerProps) {
-  const active: Edition | undefined = activeKey ? editions[activeKey] : undefined
-
+}: EditionSelectProps) {
   return (
-    <Drawer open={open} onOpenChange={onOpenChange}>
-      <DrawerTrigger asChild>
-        <Button variant="outline" size="sm">
-          {active?.name}
-          <span className="text-muted-foreground">{active?.riwaya}</span>
-          <ChevronsUpDown data-icon="inline-end" />
-        </Button>
-      </DrawerTrigger>
-      <DrawerContent>
-        <DrawerHeader>
-          <DrawerTitle>Editions</DrawerTitle>
-          <DrawerDescription>
-            Switch the page images and bboxes. The current page is kept when it
-            exists in the new edition.
-          </DrawerDescription>
-        </DrawerHeader>
-        <ul className="flex flex-col gap-1 px-4 pb-6">
+    <Select value={activeKey ?? undefined} onValueChange={onSelect}>
+      <SelectTrigger size="sm" aria-label="Edition">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectGroup>
+          <SelectLabel>Edition</SelectLabel>
           {editionKeys.map((key) => {
             const ed = editions[key]
-            const isActive = key === activeKey
             return (
-              <li key={key}>
-                <Button
-                  variant={isActive ? 'secondary' : 'ghost'}
-                  className="w-full justify-between"
-                  onClick={() => onSelect(key)}
-                  aria-current={isActive ? 'true' : undefined}
-                >
-                  <span className="flex items-baseline gap-2">
-                    {ed.name}
-                    <span className="text-muted-foreground">{ed.riwaya}</span>
-                  </span>
-                  <span className="flex items-center gap-2 text-muted-foreground tabular-nums">
-                    p.{ed.first_page}–{ed.last_page}
-                    {isActive && <Check data-icon="inline-end" />}
-                  </span>
-                </Button>
-              </li>
+              <SelectItem key={key} value={key}>
+                {ed.name}
+                <span className="text-muted-foreground">{ed.riwaya}</span>
+                <span className="ml-auto pl-4 text-muted-foreground tabular-nums">
+                  p.{ed.first_page}–{ed.last_page}
+                </span>
+              </SelectItem>
             )
           })}
-        </ul>
-      </DrawerContent>
-    </Drawer>
+        </SelectGroup>
+      </SelectContent>
+    </Select>
   )
 }

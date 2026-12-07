@@ -1,39 +1,80 @@
-import type { NormBBox, PageBBoxes } from '@/lib/cdn'
+import { ayahsOnPage, type Canonical, type Issue, type NormBBox } from '../../shared/format'
 
 export type Overlay = {
   key: string
-  label: string
+  surah: string
+  ayah: string
+  index: number
+  absolute: number
   box: NormBBox
+  label: string
   fill: string
   stroke: string
+  issue: Issue | null
 }
 
 const GOLDEN_ANGLE = 137.508
 
+const SHORT_LABEL: Record<string, string> = {
+  bbox_order: 'inverted box',
+  bbox_range: 'value outside 0..1',
+  duplicate_absolute: 'duplicate ayah',
+  page_range: 'page out of range',
+  absolute_number: 'bad ayah number',
+  empty_ayah: 'no boxes',
+  surah_key: 'bad surah key',
+  bboxes_type: 'missing boxes',
+}
+
+export function shortIssueLabel(issue: Issue): string {
+  return SHORT_LABEL[issue.code] ?? issue.code
+}
+
+const SEVERITY: Record<string, number> = { error: 2, warning: 1, info: 0 }
+
+/** Most severe issue that applies to one box: box-level first, then ayah-level. */
+function issueFor(issues: Issue[], surah: string, ayah: string, index: number): Issue | null {
+  const location = `${surah}:${ayah}`
+  let found: Issue | null = null
+  for (const issue of issues) {
+    if (issue.location !== location) continue
+    if (issue.boxIndex !== undefined && issue.boxIndex !== index) continue
+    if (!found || SEVERITY[issue.level] > SEVERITY[found.level]) found = issue
+  }
+  return found
+}
+
 /**
- * One hue per box, spread by the golden angle from a random start so that
- * neighbouring boxes never share a colour and every redraw looks different.
+ * Colours depend on the ayah number and the shuffle seed: they stay put while
+ * a box is dragged, and "Shuffle colors" re-rolls them.
  */
-export function buildOverlays(page: PageBBoxes | undefined): Overlay[] {
-  if (!page) return []
+export function buildPageOverlays(
+  c: Canonical,
+  page: number,
+  seed: number,
+  issues: Issue[] = []
+): Overlay[] {
+  const overlays: Overlay[] = []
 
-  const entries = Object.entries(page.ayat).flatMap(([ayahKey, ayah]) =>
-    ayah.bboxes.map((box, index) => ({
-      key: `${ayah.surah}:${ayahKey}:${index}`,
-      label: `${ayah.surah}:${ayahKey} · #${ayah.absolute_number}`,
-      box,
-    }))
-  )
+  for (const { surah, ayah, entry } of ayahsOnPage(c, page)) {
+    entry.bboxes.forEach((box, index) => {
+      const hue = (((entry.absolute_number * GOLDEN_ANGLE + seed * 53.7) % 360) + 360) % 360
+      const saturation = 62 + ((entry.absolute_number * 7) % 26)
+      const lightness = 40 + ((entry.absolute_number * 11) % 16)
+      overlays.push({
+        key: `${surah}:${ayah}:${index}`,
+        surah,
+        ayah,
+        index,
+        absolute: entry.absolute_number,
+        box,
+        label: `${surah}:${ayah} · #${entry.absolute_number}`,
+        fill: `hsl(${Math.round(hue)} ${saturation}% ${lightness}% / 0.22)`,
+        stroke: `hsl(${Math.round(hue)} ${saturation}% ${lightness}%)`,
+        issue: issueFor(issues, surah, ayah, index),
+      })
+    })
+  }
 
-  const start = Math.random() * 360
-  return entries.map((entry, i) => {
-    const hue = Math.round((start + i * GOLDEN_ANGLE) % 360)
-    const saturation = 65 + Math.round(Math.random() * 25)
-    const lightness = 40 + Math.round(Math.random() * 15)
-    return {
-      ...entry,
-      fill: `hsl(${hue} ${saturation}% ${lightness}% / 0.22)`,
-      stroke: `hsl(${hue} ${saturation}% ${lightness}%)`,
-    }
-  })
+  return overlays
 }

@@ -4,10 +4,17 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Download,
   Lock,
   LockOpen,
+  MousePointer2,
+  Redo2,
   RotateCcw,
+  Save,
   Shuffle,
+  SquarePlus,
+  Trash2,
+  Undo2,
 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -24,18 +31,20 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Slider } from '@/components/ui/slider'
 import { Spinner } from '@/components/ui/spinner'
-import { PageStage } from '@/components/PageStage'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { PageStage, type StageMode } from '@/components/PageStage'
 import { ThemeToggle } from '@/components/ThemeToggle'
-import { useJSON } from '@/hooks/useJSON'
+import { api, type SourceChoice, type SourceInfo } from '@/lib/api'
+import { addBox, parseLocation, removeAyah, removeBox, setBox, type Selection } from '@/lib/bboxEdit'
+import { buildPageOverlays } from '@/lib/overlays'
+import { useBBoxSession } from '@/hooks/useBBoxSession'
 import {
-  EDITIONS_URL,
-  loadJSON,
-  pageImageUrl,
-  preloadImage,
+  validateCanonical,
   type EditionMap,
-  type PageBBoxMap,
-} from '@/lib/cdn'
-import { buildOverlays } from '@/lib/overlays'
+  type Issue,
+  type NormBBox,
+  type SourceId,
+} from '../../shared/format'
 
 const PREFETCH_RADIUS = 2
 const SCALE_MIN = 30
@@ -45,112 +54,243 @@ const SCALE_DEFAULT = 100
 const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value))
 
-export default function BBoxReviewPage() {
-  const editionsState = useJSON<EditionMap>(EDITIONS_URL)
-  const editions = editionsState.data
+type Feedback = { tone: 'success' | 'error' | 'info'; text: string }
 
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+const SOURCE_LABEL: Record<SourceChoice, string> = {
+  remote: 'Remote CDN',
+  local: 'Local tree',
+  workspace: 'Workspace copy',
+}
+
+export default function BBoxReviewPage() {
+  const [origin, setOrigin] = useState<SourceChoice>('remote')
+  const pageSource: SourceId = origin === 'local' ? 'local' : 'remote'
+
+  const [sources, setSources] = useState<SourceInfo[]>([])
+  const [editions, setEditions] = useState<EditionMap | null>(null)
+  const [editionsError, setEditionsError] = useState<string | null>(null)
+  const [editionKey, setEditionKey] = useState<string | null>(null)
   const [requestedPage, setRequestedPage] = useState<number | null>(null)
   const [scaleX, setScaleX] = useState(SCALE_DEFAULT)
   const [scaleY, setScaleY] = useState(SCALE_DEFAULT)
   const [locked, setLocked] = useState(false)
   const [lockedRatio, setLockedRatio] = useState(1)
   const [shuffleSeed, setShuffleSeed] = useState(0)
+  const [mode, setMode] = useState<StageMode>('select')
+  const [selection, setSelection] = useState<Selection | null>(null)
+  const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const [busy, setBusy] = useState(false)
 
-  const toggleLock = () => {
-    if (!locked) setLockedRatio(scaleY / scaleX)
-    setLocked(!locked)
-  }
+  useEffect(() => {
+    api.sources().then(setSources, () => setSources([]))
+  }, [])
 
-  const setUniformScale = (value: number) => {
-    setScaleX(value)
-    setScaleY(clamp(Math.round(value * lockedRatio), SCALE_MIN, SCALE_MAX))
-  }
+  useEffect(() => {
+    let active = true
+    setEditions(null)
+    setEditionsError(null)
+    api.editions(pageSource).then(
+      (data) => active && setEditions(data),
+      (err: unknown) =>
+        active && setEditionsError(err instanceof Error ? err.message : String(err))
+    )
+    return () => {
+      active = false
+    }
+  }, [pageSource])
 
   const editionKeys = editions ? Object.keys(editions) : []
   const activeKey =
-    selectedKey && editions?.[selectedKey]
-      ? selectedKey
-      : (editionKeys[0] ?? null)
-  const edition = activeKey && editions ? editions[activeKey] : null
+    editionKey && editions?.[editionKey] ? editionKey : (editionKeys[0] ?? null)
+  const meta = activeKey && editions ? editions[activeKey] : null
 
-  const page = edition
-    ? clamp(
-          requestedPage ?? edition.first_page,
-          edition.first_page,
-          edition.last_page
-      )
+  const session = useBBoxSession(origin, meta?.name ?? null)
+  const canonical = session.canonical
+
+  const page = meta
+    ? clamp(requestedPage ?? meta.first_page, meta.first_page, meta.last_page)
     : null
 
-  const bboxState = useJSON<PageBBoxMap>(edition?.bbox_reversed_norm_url ?? null)
-  const pageBoxes = page !== null ? bboxState.data?.[String(page)] : undefined
+  const issues: Issue[] = useMemo(
+    () => (canonical && meta ? validateCanonical(canonical, meta) : []),
+    [canonical, meta]
+  )
+  const errorCount = issues.filter((i) => i.level === 'error').length
+  const visibleIssues = issues.filter((i) => i.level !== 'info')
 
   const overlays = useMemo(
-    () => buildOverlays(pageBoxes),
-    // A new page or shuffle seed re-rolls the colours.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pageBoxes, page, shuffleSeed]
+    () =>
+      canonical && page !== null ? buildPageOverlays(canonical, page, shuffleSeed, issues) : [],
+    [canonical, page, shuffleSeed, issues]
   )
 
   useEffect(() => {
-    if (!editions) return
-    Object.values(editions).forEach((ed) => {
-      loadJSON<PageBBoxMap>(ed.bbox_reversed_norm_url).catch(() => undefined)
-    })
-  }, [editions])
-
-  useEffect(() => {
-    if (!edition || page === null) return
+    if (!meta || page === null) return
     for (let p = page - PREFETCH_RADIUS; p <= page + PREFETCH_RADIUS; p++) {
-      if (p >= edition.first_page && p <= edition.last_page) {
-        preloadImage(pageImageUrl(edition, p))
+      if (p >= meta.first_page && p <= meta.last_page) {
+        new Image().src = api.pageUrl(pageSource, meta.name, p)
       }
     }
-  }, [edition, page])
+  }, [meta, page, pageSource])
+
+  const confirmDiscardEdits = () =>
+    !session.dirty || window.confirm('You have unsaved changes. Discard them?')
+
+  const changeOrigin = (next: SourceChoice) => {
+    if (next === origin || !confirmDiscardEdits()) return
+    setOrigin(next)
+    setRequestedPage(null)
+    setSelection(null)
+    setFeedback(null)
+  }
+
+  const changeEdition = (key: string) => {
+    if (key === activeKey || !confirmDiscardEdits()) return
+    setEditionKey(key)
+    setRequestedPage(null)
+    setSelection(null)
+    setFeedback(null)
+  }
 
   const goToPage = (next: number) => {
-    if (!edition) return
-    setRequestedPage(clamp(next, edition.first_page, edition.last_page))
+    if (!meta) return
+    setRequestedPage(clamp(next, meta.first_page, meta.last_page))
+  }
+
+  const moveBox = (sel: Selection, box: NormBBox) =>
+    session.edit((c) => setBox(c, sel, box))
+
+  const drawBox = (box: NormBBox) => {
+    if (!canonical) return
+    if (!selection) {
+      setFeedback({ tone: 'info', text: 'Select an ayah first, then draw its box.' })
+      return
+    }
+    const count = canonical.surahs[selection.surah]?.ayat[selection.ayah]?.bboxes.length ?? 0
+    session.edit((c) => addBox(c, selection.surah, selection.ayah, box))
+    setSelection({ ...selection, index: count })
+  }
+
+  const deleteSelected = () => {
+    if (!selection) return
+    session.edit((c) => removeBox(c, selection))
+    setSelection(null)
+  }
+
+  const locateIssue = (issue: Issue) => {
+    const loc = issue.location && parseLocation(issue.location)
+    if (!loc || !canonical) return
+    const entry = canonical.surahs[loc.surah]?.ayat[loc.ayah]
+    if (!entry) return
+    setRequestedPage(entry.page_num)
+    setSelection(entry.bboxes.length > 0 ? { ...loc, index: 0 } : null)
+  }
+
+  const removeEntry = (issue: Issue) => {
+    const loc = issue.location && parseLocation(issue.location)
+    if (!loc) return
+    session.edit((c) => removeAyah(c, loc.surah, loc.ayah))
+    setSelection(null)
+    setFeedback({ tone: 'success', text: `Removed ayah entry ${issue.location}.` })
   }
 
   useEffect(() => {
-    if (!edition || page === null) return
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
-      if (target && ['INPUT', 'TEXTAREA'].includes(target.tagName)) return
-      const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
-      if (step !== 0) {
-        setRequestedPage(
-          clamp(page + step, edition.first_page, edition.last_page)
-        )
+      if (target && (['INPUT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable)) return
+      const mod = e.ctrlKey || e.metaKey
+      const key = e.key.toLowerCase()
+
+      if (mod && key === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) session.redo()
+        else session.undo()
+        return
       }
+      if (mod && key === 'y') {
+        e.preventDefault()
+        session.redo()
+        return
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
+        e.preventDefault()
+        deleteSelected()
+        return
+      }
+      if (e.key === 'Escape') {
+        setSelection(null)
+        return
+      }
+      if (meta && page !== null && e.key === 'ArrowRight') goToPage(page + 1)
+      if (meta && page !== null && e.key === 'ArrowLeft') goToPage(page - 1)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [edition, page])
+  })
 
-  if (editionsState.error) {
+  const onSave = async () => {
+    setBusy(true)
+    try {
+      await session.save()
+      setFeedback({ tone: 'success', text: `Saved the workspace copy of ${meta?.name}.` })
+    } catch (err) {
+      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onExport = async () => {
+    if (!meta) return
+    setBusy(true)
+    try {
+      const result = await api.exportEdition(meta.name)
+      setFeedback({
+        tone: 'success',
+        text: `Exported ${meta.name} to exports/${result.dir}. Publish it manually when you're ready.`,
+      })
+    } catch (err) {
+      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onDiscardWorkspace = async () => {
+    if (!window.confirm(`Discard the workspace copy of ${meta?.name}? This cannot be undone.`)) return
+    try {
+      await session.discard()
+      setFeedback({ tone: 'info', text: 'Workspace copy discarded.' })
+    } catch (err) {
+      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  if (editionsError) {
     return (
       <div className="p-6">
         <Alert variant="destructive">
           <AlertTitle>Could not load editions</AlertTitle>
-          <AlertDescription>{editionsState.error}</AlertDescription>
+          <AlertDescription>{editionsError}</AlertDescription>
         </Alert>
       </div>
     )
   }
 
-  if (!editions || !edition || page === null) {
-    return (
-      <div className="flex h-dvh items-center justify-center gap-3 text-sm text-muted-foreground">
-        <Spinner />
-        Loading editions…
-      </div>
-    )
-  }
+  const statusLabel = session.dirty
+    ? 'Unsaved changes'
+    : session.workspace.exists
+      ? 'Workspace saved'
+      : 'Source copy'
 
-  const isFirst = page <= edition.first_page
-  const isLast = page >= edition.last_page
+  const sourceOptions: Array<{ value: SourceChoice; label: string; available: boolean }> = [
+    ...sources.map((s) => ({ value: s.id as SourceChoice, label: s.label, available: s.available })),
+    { value: 'workspace', label: SOURCE_LABEL.workspace, available: true },
+  ]
+
+  const ready = session.status === 'ready' && canonical && meta && page !== null
+  const isFirst = !!meta && page !== null && page <= meta.first_page
+  const isLast = !!meta && page !== null && page >= meta.last_page
 
   return (
     <div className="flex h-dvh flex-col bg-background text-foreground">
@@ -163,32 +303,48 @@ export default function BBoxReviewPage() {
         <h1 className="text-sm font-semibold tracking-tight">BBox review</h1>
         <Separator orientation="vertical" className="h-5" />
 
-        <EditionSelect
-          editions={editions}
-          editionKeys={editionKeys}
-          activeKey={activeKey}
-          onSelect={setSelectedKey}
-        />
+        <Select value={origin} onValueChange={(v) => changeOrigin(v as SourceChoice)}>
+          <SelectTrigger size="sm" aria-label="Source">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectLabel>Source</SelectLabel>
+              {sourceOptions.map((s) => (
+                <SelectItem key={s.value} value={s.value} disabled={!s.available}>
+                  {s.label}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+
+        <Select value={activeKey ?? undefined} onValueChange={changeEdition} disabled={!editions}>
+          <SelectTrigger size="sm" aria-label="Edition">
+            <SelectValue placeholder="Loading editions…" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectLabel>Edition</SelectLabel>
+              {editionKeys.map((key) => (
+                <SelectItem key={key} value={key}>
+                  {editions![key].name}
+                  <span className="text-muted-foreground">{editions![key].riwaya}</span>
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
 
         <div className="ml-auto flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => goToPage(page - 1)}
-            disabled={isFirst}
-          >
+          <Button variant="outline" size="sm" onClick={() => page !== null && goToPage(page - 1)} disabled={!ready || isFirst}>
             <ChevronLeft data-icon="inline-start" />
             Previous
           </Button>
           <span className="min-w-28 text-center text-sm tabular-nums">
-            Page {page} / {edition.last_page}
+            {page !== null && meta ? `Page ${page} / ${meta.last_page}` : '—'}
           </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => goToPage(page + 1)}
-            disabled={isLast}
-          >
+          <Button variant="outline" size="sm" onClick={() => page !== null && goToPage(page + 1)} disabled={!ready || isLast}>
             Next
             <ChevronRight data-icon="inline-end" />
           </Button>
@@ -197,17 +353,20 @@ export default function BBoxReviewPage() {
         </div>
       </header>
 
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b px-4 py-2.5 text-sm">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-2.5 text-sm">
         {locked ? (
           <label className="flex items-center gap-3">
             <span className="w-14 text-muted-foreground">Scale</span>
             <Slider
-              className="w-44"
+              className="w-40"
               min={SCALE_MIN}
               max={SCALE_MAX}
               step={1}
               value={[scaleX]}
-              onValueChange={([v]) => setUniformScale(v)}
+              onValueChange={([v]) => {
+                setScaleX(v)
+                setScaleY(clamp(Math.round(v * lockedRatio), SCALE_MIN, SCALE_MAX))
+              }}
             />
             <span className="w-24 text-right tabular-nums">
               {scaleX}% × {scaleY}%
@@ -217,26 +376,12 @@ export default function BBoxReviewPage() {
           <>
             <label className="flex items-center gap-3">
               <span className="w-14 text-muted-foreground">Width</span>
-              <Slider
-                className="w-44"
-                min={SCALE_MIN}
-                max={SCALE_MAX}
-                step={1}
-                value={[scaleX]}
-                onValueChange={([v]) => setScaleX(v)}
-              />
+              <Slider className="w-36" min={SCALE_MIN} max={SCALE_MAX} step={1} value={[scaleX]} onValueChange={([v]) => setScaleX(v)} />
               <span className="w-12 text-right tabular-nums">{scaleX}%</span>
             </label>
             <label className="flex items-center gap-3">
               <span className="w-14 text-muted-foreground">Height</span>
-              <Slider
-                className="w-44"
-                min={SCALE_MIN}
-                max={SCALE_MAX}
-                step={1}
-                value={[scaleY]}
-                onValueChange={([v]) => setScaleY(v)}
-              />
+              <Slider className="w-36" min={SCALE_MIN} max={SCALE_MAX} step={1} value={[scaleY]} onValueChange={([v]) => setScaleY(v)} />
               <span className="w-12 text-right tabular-nums">{scaleY}%</span>
             </label>
           </>
@@ -247,7 +392,10 @@ export default function BBoxReviewPage() {
           aria-label={locked ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
           aria-pressed={locked}
           title={locked ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
-          onClick={toggleLock}
+          onClick={() => {
+            if (!locked) setLockedRatio(scaleY / scaleX)
+            setLocked(!locked)
+          }}
         >
           {locked ? <Lock /> : <LockOpen />}
         </Button>
@@ -264,85 +412,148 @@ export default function BBoxReviewPage() {
         >
           <RotateCcw />
         </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Shuffle colors"
-          title="Shuffle colors"
-          onClick={() => setShuffleSeed((s) => s + 1)}
-        >
+        <Button variant="ghost" size="icon" aria-label="Shuffle colors" title="Shuffle colors" onClick={() => setShuffleSeed((s) => s + 1)}>
           <Shuffle />
         </Button>
 
+        <Separator orientation="vertical" className="h-5" />
+
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          value={mode}
+          onValueChange={(v) => v && setMode(v as StageMode)}
+          aria-label="Edit mode"
+        >
+          <ToggleGroupItem value="select">
+            <MousePointer2 data-icon="inline-start" />
+            Select
+          </ToggleGroupItem>
+          <ToggleGroupItem value="draw">
+            <SquarePlus data-icon="inline-start" />
+            Draw box
+          </ToggleGroupItem>
+        </ToggleGroup>
+
+        <Button variant="ghost" size="icon" aria-label="Undo" title="Undo (Ctrl+Z)" onClick={session.undo} disabled={!session.canUndo}>
+          <Undo2 />
+        </Button>
+        <Button variant="ghost" size="icon" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" onClick={session.redo} disabled={!session.canRedo}>
+          <Redo2 />
+        </Button>
+        <Button variant="ghost" size="icon" aria-label="Delete box" title="Delete selected box (Delete)" onClick={deleteSelected} disabled={!selection}>
+          <Trash2 />
+        </Button>
+
         <div className="ml-auto flex items-center gap-2">
-          {bboxState.loading && (
-            <span className="flex items-center gap-2 text-muted-foreground">
-              <Spinner />
-              Loading boxes
-            </span>
-          )}
-          {!bboxState.loading && (
-            <Badge variant="secondary" className="tabular-nums">
-              {overlays.length} boxes
-            </Badge>
-          )}
+          <Badge variant={session.dirty ? 'default' : 'secondary'} className="tabular-nums">
+            {statusLabel}
+          </Badge>
+          <Badge variant="secondary" className="tabular-nums">
+            {overlays.length} boxes
+          </Badge>
+          <Button variant="outline" size="sm" onClick={onSave} disabled={!ready || !session.dirty || errorCount > 0 || busy}>
+            <Save data-icon="inline-start" />
+            Save workspace
+          </Button>
+          <Button variant="outline" size="sm" onClick={onExport} disabled={!ready || session.dirty || !session.workspace.exists || errorCount > 0 || busy}>
+            <Download data-icon="inline-start" />
+            Export
+          </Button>
         </div>
       </div>
 
       <main className="min-h-0 flex-1 overflow-auto bg-muted/40 p-6">
-        {bboxState.error && (
-          <Alert variant="destructive" className="mb-4">
-            <AlertTitle>Could not load bboxes</AlertTitle>
-            <AlertDescription>{bboxState.error}</AlertDescription>
-          </Alert>
+        <div className="mb-4 flex flex-col gap-3">
+          {session.status === 'error' && (
+            <Alert variant="destructive">
+              <AlertTitle>Could not load this edition</AlertTitle>
+              <AlertDescription>{session.error}</AlertDescription>
+            </Alert>
+          )}
+
+          {session.status === 'loading' && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Spinner /> Loading {meta?.name ?? 'edition'} from {SOURCE_LABEL[origin]}…
+            </div>
+          )}
+
+          {ready && session.origin !== 'workspace' && session.workspace.exists && (
+            <Alert>
+              <AlertTitle>A workspace copy of {meta?.name} exists</AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center gap-2">
+                <span>You are viewing the {SOURCE_LABEL[origin].toLowerCase()}.</span>
+                <Button size="sm" variant="outline" onClick={() => changeOrigin('workspace')}>
+                  Open workspace
+                </Button>
+                <Button size="sm" variant="ghost" onClick={onDiscardWorkspace}>
+                  Discard workspace
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {ready && session.origin === 'workspace' && session.workspace.baseChanged && (
+            <Alert>
+              <AlertTitle>The source changed after this workspace was created</AlertTitle>
+              <AlertDescription>Review your edits before exporting.</AlertDescription>
+            </Alert>
+          )}
+
+          {feedback && (
+            <Alert variant={feedback.tone === 'error' ? 'destructive' : 'default'}>
+              <AlertTitle>{feedback.tone === 'error' ? 'Action failed' : feedback.tone === 'success' ? 'Done' : 'Note'}</AlertTitle>
+              <AlertDescription>{feedback.text}</AlertDescription>
+            </Alert>
+          )}
+
+          {ready && visibleIssues.length > 0 && (
+            <Alert variant={errorCount > 0 ? 'destructive' : 'default'}>
+              <AlertTitle>
+                {errorCount > 0
+                  ? `${errorCount} error(s) block saving and exporting`
+                  : 'Warnings'}
+              </AlertTitle>
+              <AlertDescription>
+                <ul className="flex max-h-56 flex-col gap-1 overflow-auto pt-1">
+                  {visibleIssues.slice(0, 40).map((issue, i) => (
+                    <li key={`${issue.code}-${i}`} className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{issue.level}</span>
+                      <span>{issue.message}</span>
+                      {issue.location && (
+                        <Button size="sm" variant="outline" onClick={() => locateIssue(issue)}>
+                          Go to {issue.location}
+                        </Button>
+                      )}
+                      {issue.code === 'duplicate_absolute' && issue.location && (
+                        <Button size="sm" variant="ghost" onClick={() => removeEntry(issue)}>
+                          Remove entry
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </AlertDescription>
+            </Alert>
+          )}
+        </div>
+
+        {ready && (
+          <PageStage
+            src={api.pageUrl(pageSource, meta.name, page)}
+            alt={`${meta.name} page ${page}`}
+            overlays={overlays}
+            selected={selection}
+            mode={mode}
+            scaleX={scaleX}
+            scaleY={scaleY}
+            onSelect={setSelection}
+            onMoveBox={moveBox}
+            onDrawBox={drawBox}
+          />
         )}
-        <PageStage
-          src={pageImageUrl(edition, page)}
-          alt={`${edition.name} page ${page}`}
-          overlays={overlays}
-          scaleX={scaleX}
-          scaleY={scaleY}
-        />
       </main>
     </div>
-  )
-}
-
-type EditionSelectProps = {
-  editions: EditionMap
-  editionKeys: string[]
-  activeKey: string | null
-  onSelect: (key: string) => void
-}
-
-function EditionSelect({
-  editions,
-  editionKeys,
-  activeKey,
-  onSelect,
-}: EditionSelectProps) {
-  return (
-    <Select value={activeKey ?? undefined} onValueChange={onSelect}>
-      <SelectTrigger size="sm" aria-label="Edition">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectGroup>
-          <SelectLabel>Edition</SelectLabel>
-          {editionKeys.map((key) => {
-            const ed = editions[key]
-            return (
-              <SelectItem key={key} value={key}>
-                {ed.name}
-                <span className="text-muted-foreground">{ed.riwaya}</span>
-                <span className="ml-auto pl-4 text-muted-foreground tabular-nums">
-                  p.{ed.first_page}–{ed.last_page}
-                </span>
-              </SelectItem>
-            )
-          })}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
   )
 }

@@ -190,11 +190,6 @@ export function PageStage({
 
   useEffect(() => {
     if (!selected) return
-    if (!overlays.some((o) => sameSel(selected, o))) onSelect(null)
-  }, [overlays, selected, onSelect])
-
-  useEffect(() => {
-    if (!selected) return
     stageRef.current
       ?.querySelector('[data-selected="true"]')
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })

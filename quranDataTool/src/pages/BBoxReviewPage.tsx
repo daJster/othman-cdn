@@ -33,9 +33,18 @@ import { Slider } from '@/components/ui/slider'
 import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { PageStage, type StageMode } from '@/components/PageStage'
+import { InspectorPanel } from '@/components/InspectorPanel'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { api, type SourceChoice, type SourceInfo } from '@/lib/api'
-import { addBox, parseLocation, removeAyah, removeBox, setBox, type Selection } from '@/lib/bboxEdit'
+import {
+  addBox,
+  parseLocation,
+  removeAyah,
+  removeBox,
+  setAyahPage,
+  setBox,
+  type Selection,
+} from '@/lib/bboxEdit'
 import { buildPageOverlays } from '@/lib/overlays'
 import { useBBoxSession } from '@/hooks/useBBoxSession'
 import {
@@ -169,6 +178,19 @@ export default function BBoxReviewPage() {
     const count = canonical.surahs[selection.surah]?.ayat[selection.ayah]?.bboxes.length ?? 0
     session.edit((c) => addBox(c, selection.surah, selection.ayah, box))
     setSelection({ ...selection, index: count })
+  }
+
+  const removeFromInspector = (sel: Selection) => {
+    session.edit((c) => removeBox(c, sel))
+    if (selection && selection.surah === sel.surah && selection.ayah === sel.ayah) {
+      if (selection.index === sel.index) setSelection(null)
+      else if (selection.index > sel.index) setSelection({ ...selection, index: selection.index - 1 })
+    }
+  }
+
+  const moveAyahPage = (surah: string, ayah: string, target: number) => {
+    session.edit((c) => setAyahPage(c, surah, ayah, target))
+    setFeedback({ tone: 'success', text: `Moved ${surah}:${ayah} to page ${target}.` })
   }
 
   const deleteSelected = () => {
@@ -519,6 +541,7 @@ export default function BBoxReviewPage() {
         </div>
       </div>
 
+      <div className="flex min-h-0 flex-1">
       <main className="min-h-0 flex-1 overflow-auto bg-muted/40 p-6">
         <div className="mb-4 flex flex-col gap-3">
           {session.status === 'error' && (
@@ -609,6 +632,23 @@ export default function BBoxReviewPage() {
           />
         )}
       </main>
+      {ready && canonical && meta && page !== null && (
+        <aside className="w-80 shrink-0 overflow-auto border-l bg-background p-4">
+          <InspectorPanel
+            canonical={canonical}
+            selection={selection}
+            firstPage={meta.first_page}
+            lastPage={meta.last_page}
+            currentPage={page}
+            onSelect={setSelection}
+            onSetBox={(sel, box) => session.edit((c) => setBox(c, sel, box))}
+            onRemoveBox={removeFromInspector}
+            onSetPage={moveAyahPage}
+            onGoToPage={goToPage}
+          />
+        </aside>
+      )}
+      </div>
     </div>
   )
 }

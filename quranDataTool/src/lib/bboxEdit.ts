@@ -83,3 +83,7 @@ export function parseLocation(location: string): { surah: string; ayah: string }
   const [surah, ayah] = location.split(':')
   return surah && ayah ? { surah, ayah } : null
 }
+
+export function setAyahPage(c: Canonical, surah: string, ayah: string, page: number): Canonical {
+  return withEntry(c, surah, ayah, (entry) => ({ ...entry, page_num: page }))
+}

@@ -1,4 +1,4 @@
-import type { AyahEntry, Canonical, NormBBox } from '../../shared/format'
+import type { AyahEntry, Canonical, NormBBox, PageRule, Rect } from '../../shared/format'
 
 export const MIN_BOX_SIZE = 0.005
 
@@ -86,4 +86,84 @@ export function parseLocation(location: string): { surah: string; ayah: string }
 
 export function setAyahPage(c: Canonical, surah: string, ayah: string, page: number): Canonical {
   return withEntry(c, surah, ayah, (entry) => ({ ...entry, page_num: page }))
+}
+
+/** Clamps a box into the page frame and forces the page height. */
+export function constrainBox(box: NormBBox, rule: PageRule): NormBBox {
+  const f = rule.frame
+  const width = clamp(box.right - box.left, MIN_BOX_SIZE, f.right - f.left)
+  const left = clamp(box.left, f.left, f.right - width)
+  const height = clamp(rule.height, MIN_BOX_SIZE, f.bottom - f.top)
+  const top = clamp((box.top + box.bottom) / 2 - height / 2, f.top, f.bottom - height)
+  return normalizeBox({
+    top: round3(top),
+    left,
+    bottom: round3(top + height),
+    right: left + width,
+  })
+}
+
+/** Applies a page rule to every box on that page, as one change. */
+export function applyPageRule(c: Canonical, page: number, rule: PageRule): Canonical {
+  const surahs: Canonical['surahs'] = {}
+  for (const [surah, data] of Object.entries(c.surahs)) {
+    const ayat: Record<string, AyahEntry> = {}
+    for (const [ayah, entry] of Object.entries(data.ayat)) {
+      ayat[ayah] =
+        entry.page_num === page
+          ? { ...entry, bboxes: entry.bboxes.map((b) => constrainBox(b, rule)) }
+          : entry
+    }
+    surahs[surah] = { ayat }
+  }
+  return { surahs }
+}
+
+export const FULL_PAGE: Rect = { top: 0, left: 0, bottom: 1, right: 1 }
+
+/** Starting rule for a page: frame around its existing boxes, height from their median. */
+export function defaultPageRule(c: Canonical, page: number): PageRule {
+  const boxes: NormBBox[] = []
+  for (const data of Object.values(c.surahs)) {
+    for (const entry of Object.values(data.ayat)) {
+      if (entry.page_num === page) boxes.push(...entry.bboxes)
+    }
+  }
+  if (boxes.length === 0) {
+    return { frame: FULL_PAGE, minHeight: 0.01, maxHeight: 0.2, height: 0.05 }
+  }
+
+  const heights = boxes.map((b) => b.bottom - b.top).sort((a, b) => a - b)
+  const median = round3(heights[Math.floor(heights.length / 2)])
+  const margin = 0.02
+  const frame: Rect = {
+    top: round3(clamp(Math.min(...boxes.map((b) => b.top)) - margin, 0, 1)),
+    left: round3(clamp(Math.min(...boxes.map((b) => b.left)) - margin, 0, 1)),
+    bottom: round3(clamp(Math.max(...boxes.map((b) => b.bottom)) + margin, 0, 1)),
+    right: round3(clamp(Math.max(...boxes.map((b) => b.right)) + margin, 0, 1)),
+  }
+  return {
+    frame,
+    minHeight: round3(Math.max(MIN_BOX_SIZE, median * 0.5)),
+    maxHeight: round3(Math.min(1, median * 1.5)),
+    height: median,
+  }
+}
+
+export type FrameEdge = 'top' | 'left' | 'bottom' | 'right'
+
+/** Moves one frame edge, keeping the opposite one fixed. */
+export function moveFrameEdge(frame: Rect, edge: FrameEdge, value: number): Rect {
+  const min = MIN_BOX_SIZE * 4
+  const v = round3(clamp(value, 0, 1))
+  switch (edge) {
+    case 'top':
+      return { ...frame, top: clamp(v, 0, frame.bottom - min) }
+    case 'bottom':
+      return { ...frame, bottom: clamp(v, frame.top + min, 1) }
+    case 'left':
+      return { ...frame, left: clamp(v, 0, frame.right - min) }
+    case 'right':
+      return { ...frame, right: clamp(v, frame.left + min, 1) }
+  }
 }

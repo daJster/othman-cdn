@@ -34,6 +34,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { PageStage, type StageMode } from '@/components/PageStage'
 import { InspectorPanel } from '@/components/InspectorPanel'
+import { PageRulePanel } from '@/components/PageRulePanel'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { api, type SourceChoice, type SourceInfo } from '@/lib/api'
 import {
@@ -41,6 +42,8 @@ import {
   parseLocation,
   removeAyah,
   removeBox,
+  applyPageRule,
+  defaultPageRule,
   setAyahPage,
   setBox,
   type Selection,
@@ -52,6 +55,8 @@ import {
   type EditionMap,
   type Issue,
   type NormBBox,
+  type PageRule,
+  type Rect,
   type SourceId,
 } from '../../shared/format'
 
@@ -121,9 +126,26 @@ export default function BBoxReviewPage() {
     : null
 
   const issues: Issue[] = useMemo(
-    () => (canonical && meta ? validateCanonical(canonical, meta) : []),
-    [canonical, meta]
+    () => (canonical && meta ? validateCanonical(canonical, meta, session.rules) : []),
+    [canonical, meta, session.rules]
   )
+  const rule = page !== null ? (session.rules[String(page)] ?? null) : null
+
+  const updateRule = (next: PageRule | null) => {
+    if (page === null) return
+    if (next) session.edit((c) => applyPageRule(c, page, next))
+    session.setRule(page, next)
+  }
+
+  const changeFrame = (frame: Rect) => {
+    if (!rule) return
+    updateRule({ ...rule, frame })
+  }
+
+  const createRule = () => {
+    if (page === null || !canonical) return
+    updateRule(defaultPageRule(canonical, page))
+  }
   const errorCount = issues.filter((i) => i.level === 'error').length
   const visibleIssues = issues.filter((i) => i.level !== 'info')
 
@@ -624,16 +646,26 @@ export default function BBoxReviewPage() {
             overlays={overlays}
             selected={selection}
             mode={mode}
+            rule={rule}
             scaleX={scaleX}
             scaleY={scaleY}
             onSelect={setSelection}
             onMoveBox={moveBox}
             onDrawBox={drawBox}
+            onFrameChange={changeFrame}
           />
         )}
       </main>
       {ready && canonical && meta && page !== null && (
         <aside className="w-80 shrink-0 overflow-auto border-l bg-background p-4">
+          <PageRulePanel
+            page={page}
+            rule={rule}
+            onCreate={createRule}
+            onChange={updateRule}
+            onRemove={() => updateRule(null)}
+          />
+          <Separator className="my-4" />
           <InspectorPanel
             canonical={canonical}
             selection={selection}

@@ -7,12 +7,16 @@ import {
   type BaseInfo,
   type Canonical,
   type Manifest,
+  type PageRules,
 } from '../shared/format.ts'
 
 export type WorkspaceDoc = {
   manifest: Manifest
   canonical: Canonical
+  rules: PageRules
 }
+
+const RULES_FILE = 'page-rules.json'
 
 function editionDir(config: Config, edition: string): string {
   return path.join(config.workspaceRoot, edition)
@@ -26,13 +30,18 @@ export async function readWorkspace(config: Config, edition: string): Promise<Wo
 
   const manifest = JSON.parse(await readFile(manifestFile, 'utf8')) as Manifest
   const canonical = JSON.parse(await readFile(canonicalFile, 'utf8')) as Canonical
-  return { manifest, canonical }
+  const rulesFile = path.join(dir, RULES_FILE)
+  const rules = existsSync(rulesFile)
+    ? (JSON.parse(await readFile(rulesFile, 'utf8')) as PageRules)
+    : {}
+  return { manifest, canonical, rules }
 }
 
 export async function writeWorkspace(
   config: Config,
   edition: string,
   canonical: Canonical,
+  rules: PageRules,
   base: BaseInfo,
   createdAt: string
 ): Promise<Manifest> {
@@ -48,6 +57,7 @@ export async function writeWorkspace(
   }
 
   await writeAtomic(path.join(dir, canonicalFileName(edition)), JSON.stringify(canonical, null, 2))
+  await writeAtomic(path.join(dir, RULES_FILE), JSON.stringify(rules, null, 2))
   await writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2))
   return manifest
 }

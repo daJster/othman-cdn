@@ -8,6 +8,7 @@ import {
   validateCanonical,
   type BaseInfo,
   type Canonical,
+  type PageRules,
   type SourceId,
 } from '../shared/format.ts'
 
@@ -133,7 +134,8 @@ async function putWorkspace(config: Config, edition: string, req: http.IncomingM
   const meta = Object.values(editions).find((e) => e.name === edition)
   if (!meta) throw new HttpError(404, `Edition "${edition}" is not in editions.json.`)
 
-  const issues = validateCanonical(canonical, meta)
+  const rules = (body.rules as PageRules | undefined) ?? {}
+  const issues = validateCanonical(canonical, meta, rules)
   const errors = issues.filter((i) => i.level === 'error')
   if (errors.length > 0) {
     throw new HttpError(422, `Save blocked: ${errors.length} validation error(s).`, errors)
@@ -144,6 +146,7 @@ async function putWorkspace(config: Config, edition: string, req: http.IncomingM
     config,
     edition,
     canonical,
+    rules,
     base,
     existing?.manifest.createdAt ?? new Date().toISOString()
   )

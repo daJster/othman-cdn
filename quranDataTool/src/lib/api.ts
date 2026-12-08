@@ -4,6 +4,7 @@ import type {
   EditionMap,
   ExportReport,
   Manifest,
+  PageRules,
   SourceId,
 } from '../../shared/format'
 
@@ -19,6 +20,7 @@ export type SourceChoice = SourceId | 'workspace'
 export type WorkspaceDoc = {
   manifest: Manifest
   canonical: Canonical
+  rules: PageRules
   baseChanged: boolean | null
 }
 
@@ -83,11 +85,12 @@ export const api = {
   saveWorkspace(
     edition: string,
     canonical: Canonical,
+    rules: PageRules,
     base: BaseInfo
   ): Promise<{ manifest: Manifest }> {
     return request(`/workspace/${edition}`, {
       method: 'PUT',
-      ...json({ canonical, base }),
+      ...json({ canonical, rules, base }),
     })
   },
 

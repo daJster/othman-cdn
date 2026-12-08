@@ -36,7 +36,7 @@ export async function exportEdition(config: Config, edition: string): Promise<{ 
   const meta = Object.values(editions).find((e) => e.name === edition)
   if (!meta) throw new ExportError(404, `Edition "${edition}" is not in editions.json.`)
 
-  const issues = validateCanonical(ws.canonical, meta)
+  const issues = validateCanonical(ws.canonical, meta, ws.rules)
   const errors = issues.filter((i) => i.level === 'error')
   if (errors.length > 0) {
     throw new ExportError(422, `Export blocked: ${errors.length} validation error(s).`, errors)

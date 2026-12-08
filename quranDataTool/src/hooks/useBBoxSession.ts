@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer } from 'react'
 import { api, type SourceChoice, type WorkspaceDoc } from '@/lib/api'
-import type { BaseInfo, Canonical } from '../../shared/format'
+import type { BaseInfo, Canonical, PageRule, PageRules } from '../../shared/format'
 
 const HISTORY_LIMIT = 200
 
@@ -20,6 +20,8 @@ type State = {
   past: Canonical[]
   present: Canonical | null
   future: Canonical[]
+  rules: PageRules
+  savedRules: PageRules
   reloadKey: number
 }
 
@@ -28,11 +30,13 @@ type Action =
   | {
       type: 'loaded'
       canonical: Canonical
+      rules: PageRules
       base: BaseInfo
       workspace: WorkspaceState
     }
   | { type: 'failed'; error: string }
   | { type: 'edit'; next: Canonical }
+  | { type: 'setRules'; rules: PageRules }
   | { type: 'undo' }
   | { type: 'redo' }
   | { type: 'saved'; base: BaseInfo }
@@ -49,6 +53,8 @@ const initial: State = {
   past: [],
   present: null,
   future: [],
+  rules: {},
+  savedRules: {},
   reloadKey: 0,
 }
 
@@ -74,6 +80,8 @@ function reducer(state: State, action: Action): State {
         workspace: action.workspace,
         saved: action.canonical,
         present: action.canonical,
+        rules: action.rules,
+        savedRules: action.rules,
         past: [],
         future: [],
       }
@@ -84,6 +92,8 @@ function reducer(state: State, action: Action): State {
       const past = [...state.past, state.present].slice(-HISTORY_LIMIT)
       return { ...state, past, present: action.next, future: [] }
     }
+    case 'setRules':
+      return { ...state, rules: action.rules }
     case 'undo': {
       if (!state.present || state.past.length === 0) return state
       const previous = state.past[state.past.length - 1]
@@ -108,6 +118,7 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         saved: state.present,
+        savedRules: state.rules,
         base: action.base,
         workspace: { exists: true, baseChanged: false },
       }
@@ -118,6 +129,7 @@ function reducer(state: State, action: Action): State {
 
 async function load(origin: SourceChoice, edition: string): Promise<{
   canonical: Canonical
+  rules: PageRules
   base: BaseInfo
   workspace: WorkspaceState
 }> {
@@ -126,6 +138,7 @@ async function load(origin: SourceChoice, edition: string): Promise<{
     if (!ws) throw new Error(`There is no workspace copy of "${edition}" yet.`)
     return {
       canonical: ws.canonical,
+      rules: ws.rules,
       base: ws.manifest.base,
       workspace: { exists: true, baseChanged: ws.baseChanged },
     }
@@ -134,6 +147,7 @@ async function load(origin: SourceChoice, edition: string): Promise<{
   const [data, ws] = await Promise.all([api.bboxes(origin, edition), api.workspace(edition)])
   return {
     canonical: data.canonical,
+    rules: ws?.rules ?? {},
     base: data.base,
     workspace: { exists: ws !== null, baseChanged: null },
   }
@@ -160,19 +174,32 @@ export function useBBoxSession(origin: SourceChoice, edition: string | null) {
     }
   }, [origin, edition, state.reloadKey])
 
-  const edit = useCallback((fn: (c: Canonical) => Canonical) => {
-    if (!state.present) return
-    dispatch({ type: 'edit', next: fn(state.present) })
-  }, [state.present])
+  const edit = useCallback(
+    (fn: (c: Canonical) => Canonical) => {
+      if (!state.present) return
+      dispatch({ type: 'edit', next: fn(state.present) })
+    },
+    [state.present]
+  )
+
+  const setRule = useCallback(
+    (page: number, rule: PageRule | null) => {
+      const next = { ...state.rules }
+      if (rule) next[String(page)] = rule
+      else delete next[String(page)]
+      dispatch({ type: 'setRules', rules: next })
+    },
+    [state.rules]
+  )
 
   const undo = useCallback(() => dispatch({ type: 'undo' }), [])
   const redo = useCallback(() => dispatch({ type: 'redo' }), [])
 
   const save = useCallback(async () => {
     if (!state.edition || !state.present || !state.base) return
-    const result = await api.saveWorkspace(state.edition, state.present, state.base)
+    const result = await api.saveWorkspace(state.edition, state.present, state.rules, state.base)
     dispatch({ type: 'saved', base: result.manifest.base })
-  }, [state.edition, state.present, state.base])
+  }, [state.edition, state.present, state.rules, state.base])
 
   const discard = useCallback(async () => {
     if (!state.edition) return
@@ -180,7 +207,8 @@ export function useBBoxSession(origin: SourceChoice, edition: string | null) {
     dispatch({ type: 'reload' })
   }, [state.edition])
 
-  const dirty = state.present !== null && state.present !== state.saved
+  const dirty =
+    (state.present !== null && state.present !== state.saved) || state.rules !== state.savedRules
 
   return {
     status: state.status,
@@ -189,11 +217,13 @@ export function useBBoxSession(origin: SourceChoice, edition: string | null) {
     origin: state.origin,
     base: state.base,
     canonical: state.present,
+    rules: state.rules,
     workspace: state.workspace,
     dirty,
     canUndo: state.past.length > 0,
     canRedo: state.future.length > 0,
     edit,
+    setRule,
     undo,
     redo,
     save,

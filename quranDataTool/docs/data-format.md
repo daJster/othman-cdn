@@ -223,3 +223,12 @@ pm run server\), shared format (\shared/format.ts\), workspace save/load/discard
 Editor: select, move, corner-resize and draw boxes; undo/redo; save and export are blocked while validation errors remain. Issues are listed with *Go to* and *Remove entry* actions. Flagged boxes are outlined in red (errors) or amber (warnings) with the issue label shown next to the ayah label, and the selected issue box is scrolled into view.
 
 Known data issue, not changed: the page-keyed file loses ayat whose ayah number collides on a page (109 collisions in the current Tajweed data, reported in export-report.json). The app keys ayat by ayah number, so fixing it needs a decision on the published format.
+
+## 11. Page rules
+
+Each page can carry an editor rule, stored in the workspace as `page-rules.json` (never published):
+
+- `frame`: `{ top, left, bottom, right }` in 0..1, the rectangle boxes cannot leave. It is drawn as a dashed outline with four draggable edge handles; while an edge is dragged, a 4x loupe shows the page content at that edge with a crosshair.
+- `height`: one box height for the page, bounded by `minHeight`/`maxHeight`. A slider sets it; releasing applies it to every box on the page, keeping each box centred. A new box uses the page height.
+
+While a page has a rule, boxes can only be moved inside the frame and resized on their left and right edges; the height stays fixed. Validation reports `outside_frame` and `height_mismatch` errors when a box breaks the rule, and save/export are blocked until they are fixed.

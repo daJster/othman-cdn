@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import type { NormBBox } from '../../shared/format'
-import { isBoxBig, MIN_BOX_SIZE, type Selection } from '@/lib/bboxEdit'
+import type { NormBBox, PageRule, Rect } from '../../shared/format'
+import {
+  FULL_PAGE,
+  isBoxBig,
+  MIN_BOX_SIZE,
+  moveFrameEdge,
+  type FrameEdge,
+  type Selection,
+} from '@/lib/bboxEdit'
 import { shortIssueLabel, type Overlay } from '@/lib/overlays'
 
 export type StageMode = 'select' | 'draw'
@@ -11,6 +18,7 @@ type Gesture =
   | { kind: 'move'; sel: Selection; start: NormBBox; x0: number; y0: number; w: number; h: number }
   | { kind: 'resize'; sel: Selection; corner: Corner; start: NormBBox; x0: number; y0: number; w: number; h: number }
   | { kind: 'draw'; x0: number; y0: number; w: number; h: number }
+  | { kind: 'frame'; edge: FrameEdge; start: Rect; x0: number; y0: number; w: number; h: number }
 
 type PageStageProps = {
   src: string
@@ -18,12 +26,17 @@ type PageStageProps = {
   overlays: Overlay[]
   selected: Selection | null
   mode: StageMode
+  rule: PageRule | null
   scaleX: number
   scaleY: number
   onSelect: (sel: Selection | null) => void
   onMoveBox: (sel: Selection, box: NormBBox) => void
   onDrawBox: (box: NormBBox) => void
+  onFrameChange: (frame: Rect) => void
 }
+
+const LOUPE_SIZE = 180
+const LOUPE_ZOOM = 4
 
 const pct = (value: number) => `${(value * 100).toFixed(3)}%`
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
@@ -58,12 +71,15 @@ export function PageStage({
   overlays,
   selected,
   mode,
+  rule,
   scaleX,
   scaleY,
   onSelect,
   onMoveBox,
   onDrawBox,
+  onFrameChange,
 }: PageStageProps) {
+  const frame = rule?.frame ?? FULL_PAGE
   const containerRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const gesture = useRef<Gesture | null>(null)
@@ -73,6 +89,8 @@ export function PageStage({
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   const [preview, setPreview] = useState<{ sel: Selection; box: NormBBox } | null>(null)
   const [drawing, setDrawing] = useState<NormBBox | null>(null)
+  const [framePreview, setFramePreview] = useState<Rect | null>(null)
+  const [loupe, setLoupe] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
 
   useEffect(() => {
     const el = containerRef.current
@@ -116,6 +134,16 @@ export function PageStage({
     }) as Gesture)
   }
 
+  const onEdgePointerDown = (e: ReactPointerEvent, edge: FrameEdge) => {
+    if (!rule) return
+    startGesture(e, (rect) => {
+      const x = (e.clientX - rect.left) / rect.width
+      const y = (e.clientY - rect.top) / rect.height
+      setLoupe({ x, y, w: rect.width, h: rect.height })
+      return { kind: 'frame', edge, start: rule.frame, x0: e.clientX, y0: e.clientY, w: rect.width, h: rect.height }
+    })
+  }
+
   const onStagePointerDown = (e: ReactPointerEvent) => {
     if (mode === 'draw') {
       startGesture(e, (rect) => ({
@@ -134,15 +162,29 @@ export function PageStage({
     const g = gesture.current
     if (!g) return
 
+    if (g.kind === 'frame') {
+      const rect = stageRef.current!.getBoundingClientRect()
+      const x = (e.clientX - rect.left) / rect.width
+      const y = (e.clientY - rect.top) / rect.height
+      const value = g.edge === 'top' || g.edge === 'bottom' ? y : x
+      setFramePreview(moveFrameEdge(g.start, g.edge, value))
+      setLoupe({ x, y, w: rect.width, h: rect.height })
+      return
+    }
+
     if (g.kind === 'draw') {
       const rect = stageRef.current!.getBoundingClientRect()
-      const x1 = clamp((e.clientX - rect.left) / rect.width, 0, 1)
-      const y1 = clamp((e.clientY - rect.top) / rect.height, 0, 1)
-      const box = {
+      const x1 = clamp((e.clientX - rect.left) / rect.width, frame.left, frame.right)
+      const y1 = clamp((e.clientY - rect.top) / rect.height, frame.top, frame.bottom)
+      let box: NormBBox = {
         left: Math.min(g.x0, x1),
         right: Math.max(g.x0, x1),
         top: Math.min(g.y0, y1),
         bottom: Math.max(g.y0, y1),
+      }
+      if (rule) {
+        const top = clamp(g.y0, frame.top, frame.bottom - rule.height)
+        box = { ...box, top, bottom: top + rule.height }
       }
       latest.current = box
       setDrawing(box)
@@ -157,15 +199,17 @@ export function PageStage({
     if (g.kind === 'move') {
       const bw = s.right - s.left
       const bh = s.bottom - s.top
-      const left = clamp(s.left + dx, 0, 1 - bw)
-      const top = clamp(s.top + dy, 0, 1 - bh)
+      const left = clamp(s.left + dx, frame.left, frame.right - bw)
+      const top = clamp(s.top + dy, frame.top, frame.bottom - bh)
       box = { left, top, right: left + bw, bottom: top + bh }
     } else {
       box = { ...s }
-      if (g.corner.includes('w')) box.left = clamp(s.left + dx, 0, s.right - MIN_BOX_SIZE)
-      if (g.corner.includes('e')) box.right = clamp(s.right + dx, s.left + MIN_BOX_SIZE, 1)
-      if (g.corner.includes('n')) box.top = clamp(s.top + dy, 0, s.bottom - MIN_BOX_SIZE)
-      if (g.corner.includes('s')) box.bottom = clamp(s.bottom + dy, s.top + MIN_BOX_SIZE, 1)
+      if (g.corner.includes('w')) box.left = clamp(s.left + dx, frame.left, s.right - MIN_BOX_SIZE)
+      if (g.corner.includes('e')) box.right = clamp(s.right + dx, s.left + MIN_BOX_SIZE, frame.right)
+      if (!rule) {
+        if (g.corner.includes('n')) box.top = clamp(s.top + dy, 0, s.bottom - MIN_BOX_SIZE)
+        if (g.corner.includes('s')) box.bottom = clamp(s.bottom + dy, s.top + MIN_BOX_SIZE, 1)
+      }
     }
 
     latest.current = box
@@ -175,12 +219,20 @@ export function PageStage({
   const endGesture = () => {
     const g = gesture.current
     const box = latest.current
+    const nextFrame = framePreview
     gesture.current = null
     latest.current = null
     setPreview(null)
     setDrawing(null)
-    if (!g || !box) return
+    setFramePreview(null)
+    setLoupe(null)
+    if (!g) return
 
+    if (g.kind === 'frame') {
+      if (nextFrame) onFrameChange(nextFrame)
+      return
+    }
+    if (!box) return
     if (g.kind === 'draw') {
       if (isBoxBig(box)) onDrawBox(box)
       return
@@ -227,6 +279,46 @@ export function PageStage({
         )}
 
         <div className="pointer-events-none absolute inset-0">
+          {rule && (
+            <div
+              className="pointer-events-none absolute border border-dashed border-primary"
+              style={{
+                top: pct((framePreview ?? frame).top),
+                left: pct((framePreview ?? frame).left),
+                width: pct((framePreview ?? frame).right - (framePreview ?? frame).left),
+                height: pct((framePreview ?? frame).bottom - (framePreview ?? frame).top),
+              }}
+            >
+              {(['top', 'bottom', 'left', 'right'] as const).map((edge) => {
+                const vertical = edge === 'left' || edge === 'right'
+                return (
+                  <span
+                    key={edge}
+                    data-edge={edge}
+                    onPointerDown={(e) => onEdgePointerDown(e, edge)}
+                    className="pointer-events-auto absolute rounded-sm bg-primary opacity-70 hover:opacity-100"
+                    style={
+                      vertical
+                        ? {
+                            top: 0,
+                            bottom: 0,
+                            width: 8,
+                            [edge]: -4,
+                            cursor: 'ew-resize',
+                          }
+                        : {
+                            left: 0,
+                            right: 0,
+                            height: 8,
+                            [edge]: -4,
+                            cursor: 'ns-resize',
+                          }
+                    }
+                  />
+                )
+              })}
+            </div>
+          )}
           {overlays.map((o) => {
             const isSelected = sameSel(selected, o)
             const box = ordered(preview && sameSel(preview.sel, o) ? preview.box : o.box)
@@ -281,6 +373,22 @@ export function PageStage({
               </div>
             )
           })}
+
+          {loupe && (
+            <div
+              className="pointer-events-none absolute z-40 size-[180px] overflow-hidden rounded-md border-2 border-foreground/70 shadow-lg"
+              style={{
+                left: loupe.x * loupe.w + 16 + LOUPE_SIZE > loupe.w ? loupe.x * loupe.w - LOUPE_SIZE - 16 : loupe.x * loupe.w + 16,
+                top: clamp(loupe.y * loupe.h - LOUPE_SIZE / 2, 0, Math.max(0, loupe.h - LOUPE_SIZE)),
+                backgroundImage: `url(${src})`,
+                backgroundSize: `${width * LOUPE_ZOOM}px ${height * LOUPE_ZOOM}px`,
+                backgroundPosition: `${LOUPE_SIZE / 2 - loupe.x * width * LOUPE_ZOOM}px ${LOUPE_SIZE / 2 - loupe.y * height * LOUPE_ZOOM}px`,
+              }}
+            >
+              <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-destructive/70" />
+              <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-destructive/70" />
+            </div>
+          )}
 
           {drawing && (
             <div

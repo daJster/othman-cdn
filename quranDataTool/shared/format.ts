@@ -1,5 +1,6 @@
 export const MAX_ABSOLUTE_AYAH = 6236
 export const SURAH_COUNT = 114
+export const HEIGHT_TOLERANCE = 0.001
 
 export type NormBBox = {
   top: number
@@ -38,6 +39,23 @@ export type Issue = {
   location?: string
   boxIndex?: number
 }
+
+export type Rect = {
+  top: number
+  left: number
+  bottom: number
+  right: number
+}
+
+/** Per-page editor rule (workspace only, never published). */
+export type PageRule = {
+  frame: Rect
+  minHeight: number
+  maxHeight: number
+  height: number
+}
+
+export type PageRules = Record<string, PageRule>
 
 export type Manifest = {
   format: 1
@@ -103,7 +121,8 @@ const isNumber = (v: unknown): v is number =>
 
 export function validateCanonical(
   c: Canonical,
-  meta: Pick<EditionMeta, 'first_page' | 'last_page'>
+  meta: Pick<EditionMeta, 'first_page' | 'last_page'>,
+  rules: PageRules = {}
 ): Issue[] {
   const issues: Issue[] = []
   const seen = new Map<number, string>()
@@ -173,6 +192,33 @@ export function validateCanonical(
           code: 'empty_ayah',
           message: `${label} has no boxes.`,
           absolute: abs, location: label,
+        })
+      }
+
+      const rule = rules[String(entry.page_num)]
+      if (rule) {
+        entry.bboxes.forEach((box, i) => {
+          const f = rule.frame
+          if (box.top < f.top || box.bottom > f.bottom || box.left < f.left || box.right > f.right) {
+            issues.push({
+              level: 'error',
+              code: 'outside_frame',
+              message: `${label} box ${i + 1} is outside the page frame.`,
+              absolute: abs,
+              location: label,
+              boxIndex: i,
+            })
+          }
+          if (Math.abs(box.bottom - box.top - rule.height) > HEIGHT_TOLERANCE) {
+            issues.push({
+              level: 'error',
+              code: 'height_mismatch',
+              message: `${label} box ${i + 1} is not the page height (${rule.height}).`,
+              absolute: abs,
+              location: label,
+              boxIndex: i,
+            })
+          }
         })
       }
 

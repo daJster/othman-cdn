@@ -38,7 +38,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { PageStage, type StageMode } from '@/components/PageStage'
 import { InspectorPanel } from '@/components/InspectorPanel'
-import { PageRulePanel } from '@/components/PageRulePanel'
+import { ToolSidebar } from '@/components/ToolSidebar'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { api, type SourceInfo } from '@/lib/api'
 import { InitDialog } from '@/components/InitDialog'
@@ -48,6 +48,7 @@ import {
   removeAyah,
   removeBox,
   applyPageRule,
+  constrainBox,
   defaultPageRule,
   fixAllOverlaps,
   setPageBoxes,
@@ -57,7 +58,7 @@ import {
   type Selection,
 } from '@/lib/bboxEdit'
 import { buildPageOverlays } from '@/lib/overlays'
-import { loadImage, segmentPage, wordsInBox } from '@/lib/segment'
+import { DEFAULT_SEGMENT, loadImage, segmentPage, wordsInBox } from '@/lib/segment'
 import { useBBoxSession } from '@/hooks/useBBoxSession'
 import {
   ayahsOnPage,
@@ -79,6 +80,13 @@ const SCALE_DEFAULT = 100
 const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value))
 
+const expandRect = (r: NormBBox, m: number): Rect => ({
+  top: Math.max(0, r.top - m),
+  left: Math.max(0, r.left - m),
+  bottom: Math.min(1, r.bottom + m),
+  right: Math.min(1, r.right + m),
+})
+
 const SOURCE_LABEL: Record<SourceId, string> = {
   remote: 'Remote CDN',
   local: 'Local',
@@ -88,6 +96,10 @@ export default function BBoxReviewPage() {
   const [source, setSource] = useState<SourceId>('remote')
   const [initOpen, setInitOpen] = useState(false)
   const [action, setAction] = useState('')
+  const [wordGap, setWordGap] = useState(DEFAULT_SEGMENT.wordGap)
+  const [wordView, setWordView] = useState(false)
+  const [splitJob, setSplitJob] = useState<{ done: number; total: number } | null>(null)
+  const cancelRef = useRef(false)
   const [sourceRefresh, setSourceRefresh] = useState(0)
 
   const [sources, setSources] = useState<SourceInfo[]>([])
@@ -295,6 +307,86 @@ export default function BBoxReviewPage() {
     toast.success(`Pasted a box onto ${clip.surah}:${clip.ayah} (page ${entry.page_num}).`)
   }
 
+  const splitWords = async (scope: 'ayah' | 'page' | 'quran') => {
+    if (!canonical || !meta || page === null) return
+    if (scope === 'ayah' && !selection) {
+      toast.info('Select a box first, then split its ayah.')
+      return
+    }
+
+    setBusy(true)
+    cancelRef.current = false
+    const pages =
+      scope === 'quran'
+        ? Array.from({ length: meta.last_page - meta.first_page + 1 }, (_, i) => meta.first_page + i)
+        : [page]
+    const total = pages.length
+    setSplitJob({ done: 0, total })
+    const loadingId = toast.loading(`Splitting words… 0 / ${total}`)
+
+    try {
+      const found = new Map<string, { surah: string; ayah: string; boxes: NormBBox[] }>()
+      let done = 0
+
+      for (const p of pages) {
+        let ayat = ayahsOnPage(canonical, p)
+        if (scope === 'ayah' && selection) {
+          ayat = ayat.filter((a) => a.surah === selection.surah && a.ayah === selection.ayah)
+        }
+        ayat.sort((a, b) => a.entry.absolute_number - b.entry.absolute_number)
+
+        const frame = unionBoxes(ayat.flatMap((a) => a.entry.bboxes))
+        if (frame) {
+          const img = await loadImage(api.pageUrl(source, meta.name, p))
+          const seg = segmentPage(img, expandRect(frame, 0.02), { ...DEFAULT_SEGMENT, wordGap })
+          const pageRule = session.rules[String(p)] ?? null
+          const claimed = new Set<string>()
+          for (const a of ayat) {
+            const area = unionBoxes(a.entry.bboxes)
+            if (!area) continue
+            const words = wordsInBox(seg.words, area)
+              .filter((w) => {
+                const key = `${w.top.toFixed(4)}:${w.left.toFixed(4)}`
+                if (claimed.has(key)) return false
+                claimed.add(key)
+                return true
+              })
+              .map((w) => (pageRule ? constrainBox(w, pageRule) : w))
+            if (words.length > 0) {
+              found.set(`${a.surah}:${a.ayah}`, { surah: a.surah, ayah: a.ayah, boxes: words })
+            }
+          }
+        }
+
+        done++
+        setSplitJob({ done, total })
+        toast.loading(`Splitting words… ${done} / ${total}`, { id: loadingId })
+        if (cancelRef.current && scope === 'quran') break
+      }
+
+      const targets = [...found.values()]
+      if (targets.length === 0) {
+        toast.info('No words were found to split.', { id: loadingId })
+        return
+      }
+      const applied = setPageBoxes(
+        canonical,
+        targets.map(({ surah, ayah }) => ({ surah, ayah })),
+        targets.map((t) => t.boxes),
+        null
+      )
+      const cleaned = fixAllOverlaps(applied, session.rules).canonical
+      session.edit(() => cleaned)
+      const count = targets.reduce((n, t) => n + t.boxes.length, 0)
+      toast.success(`Split words into ${count} boxes across ${targets.length} ayat.`, { id: loadingId })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err), { id: loadingId })
+    } finally {
+      setBusy(false)
+      setSplitJob(null)
+    }
+  }
+
   const runSegmentation = async () => {
     if (!canonical || !meta || page === null) return
     setBusy(true)
@@ -306,7 +398,7 @@ export default function BBoxReviewPage() {
       }
 
       const img = await loadImage(api.pageUrl(source, meta.name, page))
-      const seg = segmentPage(img, active.frame)
+      const seg = segmentPage(img, active.frame, { ...DEFAULT_SEGMENT, wordGap })
       const ayat = ayahsOnPage(canonical, page).sort(
         (a, b) => a.entry.absolute_number - b.entry.absolute_number
       )
@@ -356,6 +448,9 @@ export default function BBoxReviewPage() {
 
   const runAction = (value: string) => {
     if (value === 'segment') void runSegmentation()
+    else if (value === 'split-ayah') void splitWords('ayah')
+    else if (value === 'split-page') void splitWords('page')
+    else if (value === 'split-quran') void splitWords('quran')
     else if (value === 'fix') fixIt()
     else if (value === 'reset-rule') createRule()
   }
@@ -530,8 +625,14 @@ export default function BBoxReviewPage() {
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
-              <SelectLabel>Page actions</SelectLabel>
-              <SelectItem value="segment">Segment page</SelectItem>
+              <SelectLabel>Split words</SelectLabel>
+              <SelectItem value="split-ayah">Selected ayah</SelectItem>
+              <SelectItem value="split-page">This page</SelectItem>
+              <SelectItem value="split-quran">Whole Quran</SelectItem>
+            </SelectGroup>
+            <SelectGroup>
+              <SelectLabel>Page</SelectLabel>
+              <SelectItem value="segment">Segment page (ornaments)</SelectItem>
               <SelectItem value="fix">Fix overlaps</SelectItem>
               <SelectItem value="reset-rule">Reset rule</SelectItem>
             </SelectGroup>
@@ -674,6 +775,20 @@ export default function BBoxReviewPage() {
       </div>
 
       <div className="flex min-h-0 flex-1">
+      <ToolSidebar
+        wordGap={wordGap}
+        onWordGapChange={setWordGap}
+        wordView={wordView}
+        onWordViewChange={setWordView}
+        hasSelection={selection !== null}
+        busy={busy}
+        job={splitJob}
+        onSplit={(scope) => void splitWords(scope)}
+        onCancel={() => {
+          cancelRef.current = true
+        }}
+        rule={{ page, rule, onCreate: createRule, onChange: updateRule }}
+      />
       <main className="min-h-0 flex-1 overflow-auto bg-muted/40 p-6">
         <div className="mb-4 flex flex-col gap-3">
           {session.status === 'error' && (
@@ -745,6 +860,7 @@ export default function BBoxReviewPage() {
             selected={selection}
             mode={mode}
             rule={rule}
+            wordView={wordView}
             scaleX={scaleX}
             scaleY={scaleY}
             onSelect={setSelection}
@@ -763,13 +879,6 @@ export default function BBoxReviewPage() {
             </Badge>
           </div>
           <Separator className="mb-3" />
-          <PageRulePanel
-            page={page}
-            rule={rule}
-            onCreate={createRule}
-            onChange={updateRule}
-          />
-          <Separator className="my-4" />
           <InspectorPanel
             canonical={canonical}
             selection={selection}

@@ -133,3 +133,23 @@ editions whose ornaments are not coloured rings (for example dark-ink
 ornaments), in which case the word-splitting fallback is used. Word boxes follow
 the page fixed-height rule, so with a large height they can look taller than the
 text line. Everything is undoable and can be corrected by hand.
+
+## 9. Word splitting
+
+Word splitting can be launched for a **selected ayah**, the **current page**, or the
+**whole Quran** (every page of the edition). It runs the same ink projection per
+ayah area, assigns at most one set of word boxes to each ayah, applies the
+page's height rule where one exists, and resolves overlaps in the same undoable
+step. A progress bar with a stop control appears in the left menu; stopping
+applies the pages finished so far.
+
+The left menu holds collapsible sections:
+
+- **Word splitting** - space tolerance slider (word gap, 0.1%-2%), the three
+  scope buttons, and progress.
+- **View** - the "Word boxes" switch draws each ayah's sub-boxes grey and
+  translucent inside a dashed outline of the whole ayah.
+- **Page rule** - the frame, height slider and reset control.
+
+The **Actions** select in the top bar repeats the split scopes plus "Segment page
+(ornaments)", "Fix overlaps" and "Reset rule".

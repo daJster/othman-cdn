@@ -27,6 +27,8 @@ type PageStageProps = {
   selected: Selection | null
   mode: StageMode
   rule: PageRule | null
+  /** Word boxes are drawn grey and translucent, with each ayah's union dashed. */
+  wordView: boolean
   scaleX: number
   scaleY: number
   onSelect: (sel: Selection | null) => void
@@ -72,6 +74,7 @@ export function PageStage({
   selected,
   mode,
   rule,
+  wordView,
   scaleX,
   scaleY,
   onSelect,
@@ -319,6 +322,26 @@ export function PageStage({
               })}
             </div>
           )}
+          {wordView &&
+            Array.from(
+              overlays.reduce((map, o) => {
+                const key = `${o.surah}:${o.ayah}`
+                const current = map.get(key)
+                map.set(key, current ? { ...current, top: Math.min(current.top, o.box.top), left: Math.min(current.left, o.box.left), bottom: Math.max(current.bottom, o.box.bottom), right: Math.max(current.right, o.box.right) } : { ...o.box })
+                return map
+              }, new Map<string, NormBBox>())
+            ).map(([key, box]) => (
+              <div
+                key={`ayah:${key}`}
+                className="absolute border border-dashed border-foreground/35"
+                style={{
+                  top: pct(box.top),
+                  left: pct(box.left),
+                  width: pct(box.right - box.left),
+                  height: pct(box.bottom - box.top),
+                }}
+              />
+            ))}
           {overlays.map((o) => {
             const isSelected = sameSel(selected, o)
             const box = ordered(preview && sameSel(preview.sel, o) ? preview.box : o.box)
@@ -337,8 +360,8 @@ export function PageStage({
                   height: pct(box.bottom - box.top),
                   minWidth: 6,
                   minHeight: 6,
-                  backgroundColor: flagFill(o) ?? o.fill,
-                  borderColor: flagStroke(o) ?? o.stroke,
+                  backgroundColor: flagFill(o) ?? (wordView ? 'oklch(0.6 0 0 / 0.16)' : o.fill),
+                  borderColor: flagStroke(o) ?? (wordView ? 'oklch(0.6 0 0 / 0.65)' : o.stroke),
                   boxShadow: o.issue ? `0 0 0 2px ${flagStroke(o)}` : undefined,
                 }}
               >

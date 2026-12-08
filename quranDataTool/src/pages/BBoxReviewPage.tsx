@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
+import { toast } from 'sonner'
 import {
   ArrowLeft,
   ChevronLeft,
@@ -7,6 +8,7 @@ import {
   Download,
   Lock,
   LockOpen,
+  Check,
   MousePointer2,
   Plus,
   Redo2,
@@ -15,6 +17,7 @@ import {
   Shuffle,
   SquarePlus,
   Trash2,
+  TriangleAlert,
   Undo2,
 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -72,8 +75,6 @@ const SCALE_DEFAULT = 100
 const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value))
 
-type Feedback = { tone: 'success' | 'error' | 'info'; text: string }
-
 const SOURCE_LABEL: Record<SourceId, string> = {
   remote: 'Remote CDN',
   local: 'Local',
@@ -96,7 +97,6 @@ export default function BBoxReviewPage() {
   const [shuffleSeed, setShuffleSeed] = useState(0)
   const [mode, setMode] = useState<StageMode>('select')
   const [selection, setSelection] = useState<Selection | null>(null)
-  const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -151,7 +151,7 @@ export default function BBoxReviewPage() {
     const belongs = pageBoxes(canonical, page).length > 0
     if (!belongs) return
     updateRule(defaultPageRule(canonical, page))
-    setFeedback({ tone: 'info', text: `Reset the page ${page} rule to the boxes' current extents.` })
+    toast.info(`Reset the page ${page} rule to the boxes' current extents.`)
   }
 
   const overlapCount = issues.filter((i) => i.code === 'overlap').length
@@ -160,18 +160,17 @@ export default function BBoxReviewPage() {
     if (!canonical) return
     const result = fixAllOverlaps(canonical, session.rules)
     if (result.fixed === 0) {
-      setFeedback({ tone: 'info', text: 'No overlapping boxes could be fixed automatically.' })
+      toast.info('No overlapping boxes could be fixed automatically.')
       return
     }
     session.edit(() => result.canonical)
-    setFeedback({
-      tone: result.remaining.length > 0 ? 'error' : 'success',
-      text:
-        `Fixed ${result.fixed} overlapping pair${result.fixed === 1 ? '' : 's'} across the edition.` +
-        (result.remaining.length > 0
-          ? ` ${result.remaining.length} could not be split automatically; adjust them by hand.`
-          : ''),
-    })
+    const message =
+      `Fixed ${result.fixed} overlapping pair${result.fixed === 1 ? '' : 's'} across the edition.` +
+      (result.remaining.length > 0
+        ? ` ${result.remaining.length} could not be split automatically; adjust them by hand.`
+        : '')
+    if (result.remaining.length > 0) toast.error(message)
+    else toast.success(message)
   }
   const errorCount = issues.filter((i) => i.level === 'error').length
   const visibleIssues = issues.filter((i) => i.level !== 'info')
@@ -199,7 +198,6 @@ export default function BBoxReviewPage() {
     setSource(next)
     setRequestedPage(null)
     setSelection(null)
-    setFeedback(null)
   }
 
   const changeEdition = (key: string) => {
@@ -207,7 +205,6 @@ export default function BBoxReviewPage() {
     setEditionKey(key)
     setRequestedPage(null)
     setSelection(null)
-    setFeedback(null)
   }
 
   const goToPage = (next: number) => {
@@ -221,7 +218,7 @@ export default function BBoxReviewPage() {
   const drawBox = (box: NormBBox) => {
     if (!canonical) return
     if (!selection) {
-      setFeedback({ tone: 'info', text: 'Select an ayah first, then draw its box.' })
+      toast.info('Select an ayah first, then draw its box.')
       return
     }
     const count = canonical.surahs[selection.surah]?.ayat[selection.ayah]?.bboxes.length ?? 0
@@ -239,7 +236,7 @@ export default function BBoxReviewPage() {
 
   const moveAyahPage = (surah: string, ayah: string, target: number) => {
     session.edit((c) => setAyahPage(c, surah, ayah, target))
-    setFeedback({ tone: 'success', text: `Moved ${surah}:${ayah} to page ${target}.` })
+    toast.success(`Moved ${surah}:${ayah} to page ${target}.`)
   }
 
   const deleteSelected = () => {
@@ -262,7 +259,7 @@ export default function BBoxReviewPage() {
     if (!loc) return
     session.edit((c) => removeAyah(c, loc.surah, loc.ayah))
     setSelection(null)
-    setFeedback({ tone: 'success', text: `Removed ayah entry ${issue.location}.` })
+    toast.success(`Removed ayah entry ${issue.location}.`)
   }
 
   const copyRef = useRef<{ surah: string; ayah: string; box: NormBBox } | null>(null)
@@ -272,28 +269,25 @@ export default function BBoxReviewPage() {
     const box = canonical.surahs[selection.surah]?.ayat[selection.ayah]?.bboxes[selection.index]
     if (!box) return
     copyRef.current = { surah: selection.surah, ayah: selection.ayah, box }
-    setFeedback({ tone: 'info', text: `Copied the box of ${selection.surah}:${selection.ayah}.` })
+    toast.info(`Copied the box of ${selection.surah}:${selection.ayah}.`)
   }
 
   const pasteBox = () => {
     const clip = copyRef.current
     if (!clip) {
-      setFeedback({ tone: 'info', text: 'Nothing copied yet. Select a box and press Ctrl+C.' })
+      toast.info('Nothing copied yet. Select a box and press Ctrl+C.')
       return
     }
     const entry = canonical?.surahs[clip.surah]?.ayat[clip.ayah]
     if (!entry) {
-      setFeedback({ tone: 'error', text: `${clip.surah}:${clip.ayah} is not in this edition.` })
+      toast.error(`${clip.surah}:${clip.ayah} is not in this edition.`)
       return
     }
     const index = entry.bboxes.length
     session.edit((c) => addBox(c, clip.surah, clip.ayah, clip.box))
     if (entry.page_num !== page) setRequestedPage(entry.page_num)
     setSelection({ surah: clip.surah, ayah: clip.ayah, index })
-    setFeedback({
-      tone: 'success',
-      text: `Pasted a box onto ${clip.surah}:${clip.ayah} (page ${entry.page_num}).`,
-    })
+    toast.success(`Pasted a box onto ${clip.surah}:${clip.ayah} (page ${entry.page_num}).`)
   }
 
   const localReady = source === 'local'
@@ -359,9 +353,9 @@ export default function BBoxReviewPage() {
     setBusy(true)
     try {
       await session.save()
-      setFeedback({ tone: 'success', text: `Saved ${meta?.name} to the local copy.` })
+      toast.success(`Saved ${meta?.name} to the local copy.`)
     } catch (err) {
-      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
+      toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
@@ -372,12 +366,9 @@ export default function BBoxReviewPage() {
     setBusy(true)
     try {
       const result = await api.exportEdition(meta.name)
-      setFeedback({
-        tone: 'success',
-        text: `Exported ${meta.name} to exports/${result.dir}. Publish it manually when you're ready.`,
-      })
+      toast.success(`Exported ${meta.name} to exports/${result.dir}. Publish it manually when you're ready.`)
     } catch (err) {
-      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
+      toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
@@ -393,12 +384,6 @@ export default function BBoxReviewPage() {
       </div>
     )
   }
-
-  const statusLabel = !localReady
-    ? 'Remote (read-only)'
-    : session.dirty
-      ? 'Unsaved changes'
-      : 'Saved locally'
 
   const sourceOptions = (['remote', 'local'] as const).map((id) => {
     const info = sources.find((s) => s.id === id)
@@ -574,12 +559,19 @@ export default function BBoxReviewPage() {
         </Button>
 
         <div className="ml-auto flex items-center gap-2">
-          <Badge variant={session.dirty ? 'default' : 'secondary'} className="tabular-nums">
-            {statusLabel}
-          </Badge>
-          <Badge variant="secondary" className="tabular-nums">
-            {overlays.length} boxes
-          </Badge>
+          {!localReady ? (
+            <Badge variant="secondary">Remote (read-only)</Badge>
+          ) : session.dirty ? (
+            <Badge className="gap-1 border-transparent bg-amber-500/15 text-amber-700 dark:text-amber-400">
+              <TriangleAlert data-icon="inline-start" />
+              Not saved
+            </Badge>
+          ) : (
+            <Badge className="gap-1 border-transparent bg-emerald-600/15 text-emerald-700 dark:text-emerald-400">
+              <Check data-icon="inline-start" />
+              Saved
+            </Badge>
+          )}
           <Button variant="outline" size="sm" onClick={onSave} disabled={!canSave}>
             <Save data-icon="inline-start" />
             Save local
@@ -616,13 +608,6 @@ export default function BBoxReviewPage() {
                   Create local copy
                 </Button>
               </AlertDescription>
-            </Alert>
-          )}
-
-          {feedback && (
-            <Alert variant={feedback.tone === 'error' ? 'destructive' : 'default'}>
-              <AlertTitle>{feedback.tone === 'error' ? 'Action failed' : feedback.tone === 'success' ? 'Done' : 'Note'}</AlertTitle>
-              <AlertDescription>{feedback.text}</AlertDescription>
             </Alert>
           )}
 
@@ -681,6 +666,13 @@ export default function BBoxReviewPage() {
       </main>
       {ready && canonical && meta && page !== null && (
         <aside className="w-80 shrink-0 overflow-auto border-l bg-background p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <span className="text-sm font-semibold">Page {page}</span>
+            <Badge variant="secondary" className="tabular-nums">
+              {overlays.length} boxes
+            </Badge>
+          </div>
+          <Separator className="mb-3" />
           <PageRulePanel
             page={page}
             rule={rule}

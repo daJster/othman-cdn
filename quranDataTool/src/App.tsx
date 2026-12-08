@@ -1,4 +1,5 @@
 import { BrowserRouter, Route, Routes } from 'react-router'
+import { Toaster } from '@/components/ui/sonner'
 import LandingPage from '@/pages/LandingPage'
 import { tools } from '@/tools/registry'
 
@@ -11,6 +12,7 @@ function App() {
           <Route key={tool.id} path={tool.path} element={<tool.component />} />
         ))}
       </Routes>
+      <Toaster position="bottom-right" />
     </BrowserRouter>
   )
 }

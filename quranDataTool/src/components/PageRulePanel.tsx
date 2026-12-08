@@ -8,15 +8,15 @@ import type { PageRule, Rect } from '../../shared/format'
 type PageRulePanelProps = {
   page: number
   rule: PageRule | null
+  /** Creates the rule when none exists, or resets it to the page defaults. */
   onCreate: () => void
   onChange: (rule: PageRule) => void
-  onRemove: () => void
 }
 
 const FRAME_KEYS = ['top', 'left', 'bottom', 'right'] as const
 type FrameFields = Record<(typeof FRAME_KEYS)[number], string>
 
-export function PageRulePanel({ page, rule, onCreate, onChange, onRemove }: PageRulePanelProps) {
+export function PageRulePanel({ page, rule, onCreate, onChange }: PageRulePanelProps) {
   if (!rule) {
     return (
       <div className="flex flex-col gap-2 text-sm">
@@ -35,8 +35,8 @@ export function PageRulePanel({ page, rule, onCreate, onChange, onRemove }: Page
     <div className="flex flex-col gap-4 text-sm">
       <div className="flex items-center justify-between gap-2">
         <p className="font-semibold">Page {page} rule</p>
-        <Button size="sm" variant="ghost" onClick={onRemove}>
-          Remove rule
+        <Button size="sm" variant="ghost" onClick={onCreate}>
+          Reset rule
         </Button>
       </div>
 

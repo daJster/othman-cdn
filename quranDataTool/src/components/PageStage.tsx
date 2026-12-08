@@ -376,7 +376,7 @@ export function PageStage({
 
           {loupe && (
             <div
-              className="pointer-events-none absolute z-40 size-[180px] overflow-hidden rounded-md border-2 border-foreground/70 shadow-lg"
+              className="pointer-events-none absolute z-40 size-[180px] overflow-hidden rounded-full border-2 border-foreground/70 shadow-lg"
               style={{
                 left: loupe.x * loupe.w + 16 + LOUPE_SIZE > loupe.w ? loupe.x * loupe.w - LOUPE_SIZE - 16 : loupe.x * loupe.w + 16,
                 top: clamp(loupe.y * loupe.h - LOUPE_SIZE / 2, 0, Math.max(0, loupe.h - LOUPE_SIZE)),

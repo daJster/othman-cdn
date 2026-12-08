@@ -245,6 +245,28 @@ export function validateCanonical(
     }
   }
 
+  const pages = new Set<number>()
+  for (const data of Object.values(c.surahs)) {
+    for (const entry of Object.values(data.ayat)) pages.add(entry.page_num)
+  }
+  for (const page of pages) {
+    const boxes = pageBoxes(c, page)
+    for (const [i, j] of overlapPairs(c, page)) {
+      for (const k of [i, j]) {
+        const ref = boxes[k]
+        const other = boxes[k === i ? j : i]
+        issues.push({
+          level: 'error',
+          code: 'overlap',
+          message: `${ref.surah}:${ref.ayah} box ${ref.index + 1} overlaps ${other.surah}:${other.ayah} box ${other.index + 1} on page ${page}.`,
+          absolute: ref.absolute,
+          location: `${ref.surah}:${ref.ayah}`,
+          boxIndex: ref.index,
+        })
+      }
+    }
+  }
+
   const missing: number[] = []
   for (let n = 1; n <= MAX_ABSOLUTE_AYAH; n++) {
     if (!present.has(n)) missing.push(n)
@@ -315,4 +337,43 @@ export function countBoxes(c: Canonical): { ayat: number; boxes: number } {
     }
   }
   return { ayat, boxes }
+}
+
+/** Boxes that touch or overlap by less than this on either axis are adjacent lines, not overlaps. */
+const OVERLAP_TOLERANCE = 0.006
+
+export type BoxRef = {
+  surah: string
+  ayah: string
+  absolute: number
+  index: number
+  box: NormBBox
+}
+
+export function boxesOverlap(a: NormBBox, b: NormBBox): boolean {
+  const w = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+  const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+  return w > OVERLAP_TOLERANCE && h > OVERLAP_TOLERANCE
+}
+
+export function pageBoxes(c: Canonical, page: number): BoxRef[] {
+  const out: BoxRef[] = []
+  for (const { surah, ayah, entry } of ayahsOnPage(c, page)) {
+    entry.bboxes.forEach((box, index) =>
+      out.push({ surah, ayah, absolute: entry.absolute_number, index, box })
+    )
+  }
+  return out
+}
+
+/** Pairs of overlapping boxes on a page, by their position in the page list. */
+export function overlapPairs(c: Canonical, page: number): Array<[number, number]> {
+  const boxes = pageBoxes(c, page)
+  const pairs: Array<[number, number]> = []
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      if (boxesOverlap(boxes[i].box, boxes[j].box)) pairs.push([i, j])
+    }
+  }
+  return pairs
 }

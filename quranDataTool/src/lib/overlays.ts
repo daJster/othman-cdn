@@ -16,6 +16,7 @@ export type Overlay = {
 const GOLDEN_ANGLE = 137.508
 
 const SHORT_LABEL: Record<string, string> = {
+  overlap: 'overlapping box',
   bbox_order: 'inverted box',
   bbox_range: 'value outside 0..1',
   duplicate_absolute: 'duplicate ayah',

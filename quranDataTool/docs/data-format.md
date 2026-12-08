@@ -232,3 +232,9 @@ Each page can carry an editor rule, stored in the workspace as `page-rules.json`
 - `height`: one box height for the page, bounded by `minHeight`/`maxHeight`. A slider sets it; releasing applies it to every box on the page, keeping each box centred. A new box uses the page height.
 
 While a page has a rule, boxes can only be moved inside the frame and resized on their left and right edges; the height stays fixed. Validation reports `outside_frame` and `height_mismatch` errors when a box breaks the rule, and save/export are blocked until they are fixed.
+
+## 12. Overlaps
+
+Boxes on the same page must not overlap. Two boxes overlap when their intersection is larger than 0.006 on both axes, which ignores adjacent lines that merely touch. Overlaps are errors: both boxes are outlined in red with an `overlapping box` label, and save/export is blocked.
+
+The **Fix it** button next to the validation log resolves every overlap in the edition in one undoable step. For each pair it trims the horizontal edges at the middle of the overlap; tops and bottoms never change, so boxes stay on their text line. Pairs too narrow to split are left for manual correction and listed in the feedback. Any box can still be dragged or resized by hand.

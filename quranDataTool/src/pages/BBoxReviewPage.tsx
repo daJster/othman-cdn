@@ -44,6 +44,7 @@ import {
   removeBox,
   applyPageRule,
   defaultPageRule,
+  fixAllOverlaps,
   setAyahPage,
   setBox,
   type Selection,
@@ -51,6 +52,7 @@ import {
 import { buildPageOverlays } from '@/lib/overlays'
 import { useBBoxSession } from '@/hooks/useBBoxSession'
 import {
+  pageBoxes,
   validateCanonical,
   type EditionMap,
   type Issue,
@@ -144,7 +146,30 @@ export default function BBoxReviewPage() {
 
   const createRule = () => {
     if (page === null || !canonical) return
+    const belongs = pageBoxes(canonical, page).length > 0
+    if (!belongs) return
     updateRule(defaultPageRule(canonical, page))
+    setFeedback({ tone: 'info', text: `Reset the page ${page} rule to the boxes' current extents.` })
+  }
+
+  const overlapCount = issues.filter((i) => i.code === 'overlap').length
+
+  const fixIt = () => {
+    if (!canonical) return
+    const result = fixAllOverlaps(canonical)
+    if (result.fixed === 0) {
+      setFeedback({ tone: 'info', text: 'No overlapping boxes could be fixed automatically.' })
+      return
+    }
+    session.edit(() => result.canonical)
+    setFeedback({
+      tone: result.remaining.length > 0 ? 'error' : 'success',
+      text:
+        `Fixed ${result.fixed} overlapping pair${result.fixed === 1 ? '' : 's'} across the edition.` +
+        (result.remaining.length > 0
+          ? ` ${result.remaining.length} could not be split automatically; adjust them by hand.`
+          : ''),
+    })
   }
   const errorCount = issues.filter((i) => i.level === 'error').length
   const visibleIssues = issues.filter((i) => i.level !== 'info')
@@ -610,10 +635,15 @@ export default function BBoxReviewPage() {
 
           {ready && visibleIssues.length > 0 && (
             <Alert variant={errorCount > 0 ? 'destructive' : 'default'}>
-              <AlertTitle>
+              <AlertTitle className="flex flex-wrap items-center gap-2">
                 {errorCount > 0
                   ? `${errorCount} error(s) block saving and exporting`
                   : 'Warnings'}
+                {overlapCount > 0 && (
+                  <Button size="sm" variant="outline" onClick={fixIt}>
+                    Fix it
+                  </Button>
+                )}
               </AlertTitle>
               <AlertDescription>
                 <ul className="flex max-h-56 flex-col gap-1 overflow-auto pt-1">
@@ -663,7 +693,6 @@ export default function BBoxReviewPage() {
             rule={rule}
             onCreate={createRule}
             onChange={updateRule}
-            onRemove={() => updateRule(null)}
           />
           <Separator className="my-4" />
           <InspectorPanel

@@ -1,4 +1,13 @@
-import type { AyahEntry, Canonical, NormBBox, PageRule, Rect } from '../../shared/format'
+import {
+  boxesOverlap,
+  overlapPairs,
+  pageBoxes,
+  type AyahEntry,
+  type Canonical,
+  type NormBBox,
+  type PageRule,
+  type Rect,
+} from '../../shared/format'
 
 export const MIN_BOX_SIZE = 0.005
 
@@ -166,4 +175,73 @@ export function moveFrameEdge(frame: Rect, edge: FrameEdge, value: number): Rect
     case 'right':
       return { ...frame, right: clamp(v, frame.left + min, 1) }
   }
+}
+
+/**
+ * Resolves box overlaps on one page by trimming the horizontal edges of each
+ * pair at the middle of their overlap. Tops and bottoms are never changed, so
+ * boxes stay on their text line. Pairs that cannot be split (too narrow) are
+ * returned so the user can fix them by hand.
+ */
+export function fixOverlaps(
+  c: Canonical,
+  page: number
+): { canonical: Canonical; fixed: number; remaining: string[] } {
+  const remaining = new Set<string>()
+  let doc = c
+  let fixed = 0
+
+  for (let pass = 0; pass < 200; pass++) {
+    const boxes = pageBoxes(doc, page)
+    let pair: [number, number] | null = null
+    for (let i = 0; i < boxes.length && !pair; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        if (boxesOverlap(boxes[i].box, boxes[j].box)) {
+          pair = [i, j]
+          break
+        }
+      }
+    }
+    if (!pair) return { canonical: doc, fixed, remaining: [...remaining] }
+
+    const [i, j] = pair
+    let a = boxes[i]
+    let b = boxes[j]
+    if (a.box.left > b.box.left) [a, b] = [b, a]
+
+    const overlapLeft = Math.max(a.box.left, b.box.left)
+    const overlapRight = Math.min(a.box.right, b.box.right)
+    const width = overlapRight - overlapLeft
+    if (width < MIN_BOX_SIZE * 2) {
+      remaining.add(`${a.surah}:${a.ayah} box ${a.index + 1} and ${b.surah}:${b.ayah} box ${b.index + 1}`)
+      return { canonical: doc, fixed, remaining: [...remaining] }
+    }
+
+    const cut = overlapLeft + width / 2
+    doc = setBox(doc, { surah: a.surah, ayah: a.ayah, index: a.index }, { ...a.box, right: cut })
+    doc = setBox(doc, { surah: b.surah, ayah: b.ayah, index: b.index }, { ...b.box, left: cut })
+    fixed++
+  }
+
+  return { canonical: doc, fixed, remaining: [...remaining] }
+}
+
+/** Fixes overlaps on every page of the edition, as one change. */
+export function fixAllOverlaps(c: Canonical): { canonical: Canonical; fixed: number; remaining: string[] } {
+  const pages = new Set<number>()
+  for (const data of Object.values(c.surahs)) {
+    for (const entry of Object.values(data.ayat)) pages.add(entry.page_num)
+  }
+
+  let doc = c
+  let fixed = 0
+  const remaining: string[] = []
+  for (const page of [...pages].sort((a, b) => a - b)) {
+    if (overlapPairs(doc, page).length === 0) continue
+    const result = fixOverlaps(doc, page)
+    doc = result.canonical
+    fixed += result.fixed
+    remaining.push(...result.remaining)
+  }
+  return { canonical: doc, fixed, remaining }
 }

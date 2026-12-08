@@ -474,26 +474,6 @@ export default function BBoxReviewPage() {
         <h1 className="text-sm font-semibold tracking-tight">BBox review</h1>
         <Separator orientation="vertical" className="h-5" />
 
-        <Select
-          value={action}
-          onValueChange={(value) => {
-            setAction('')
-            runAction(value)
-          }}
-        >
-          <SelectTrigger size="sm" aria-label="Actions" className="w-28">
-            <SelectValue placeholder="Actions" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              <SelectLabel>Page actions</SelectLabel>
-              <SelectItem value="segment">Segment page</SelectItem>
-              <SelectItem value="fix">Fix overlaps</SelectItem>
-              <SelectItem value="reset-rule">Reset rule</SelectItem>
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-
         <div className="flex items-center gap-1">
           <Select value={source} onValueChange={(v) => changeSource(v as SourceId)}>
             <SelectTrigger size="sm" aria-label="Source">
@@ -534,6 +514,26 @@ export default function BBoxReviewPage() {
                   <span className="text-muted-foreground">{editions![key].riwaya}</span>
                 </SelectItem>
               ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={action}
+          onValueChange={(value) => {
+            setAction('')
+            runAction(value)
+          }}
+        >
+          <SelectTrigger size="sm" aria-label="Actions" className="w-28">
+            <SelectValue placeholder="Actions" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectLabel>Page actions</SelectLabel>
+              <SelectItem value="segment">Segment page</SelectItem>
+              <SelectItem value="fix">Fix overlaps</SelectItem>
+              <SelectItem value="reset-rule">Reset rule</SelectItem>
             </SelectGroup>
           </SelectContent>
         </Select>

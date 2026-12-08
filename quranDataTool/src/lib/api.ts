@@ -3,7 +3,6 @@ import type {
   Canonical,
   EditionMap,
   ExportReport,
-  Manifest,
   PageRules,
   SourceId,
 } from '../../shared/format'
@@ -15,13 +14,33 @@ export type SourceInfo = {
   detail: string
 }
 
-export type SourceChoice = SourceId | 'workspace'
+export type LocalPageProgress = { have: number; total: number }
 
-export type WorkspaceDoc = {
-  manifest: Manifest
+export type LocalStatus = {
+  initialized: boolean
+  root: string
+  editions: EditionMap
+  pages: Record<string, LocalPageProgress>
+  job: InitJob
+}
+
+export type InitStage = 'idle' | 'metadata' | 'bboxes' | 'pages' | 'done' | 'error'
+
+export type InitJob = {
+  running: boolean
+  stage: InitStage
+  done: number
+  total: number
+  message: string
+  error: string | null
+  startedAt: string | null
+  finishedAt: string | null
+}
+
+export type EditionData = {
   canonical: Canonical
   rules: PageRules
-  baseChanged: boolean | null
+  base: BaseInfo
 }
 
 export class ApiError extends Error {
@@ -62,45 +81,34 @@ export const api = {
     return (await request<{ sources: SourceInfo[] }>('/sources')).sources
   },
 
+  localStatus(): Promise<LocalStatus> {
+    return request<LocalStatus>('/local/status')
+  },
+
+  initLocal(options: { pages: boolean; editions?: string[] }): Promise<InitJob> {
+    return request<InitJob>('/local/init', { method: 'POST', ...json(options) })
+  },
+
   editions(source: SourceId): Promise<EditionMap> {
     return request<EditionMap>(`/${source}/editions`)
   },
 
-  bboxes(
-    source: SourceId,
-    edition: string
-  ): Promise<{ canonical: Canonical; base: BaseInfo }> {
-    return request(`/${source}/${edition}/bboxes`)
+  bboxes(source: SourceId, edition: string): Promise<EditionData> {
+    return request<EditionData>(`/${source}/${edition}/bboxes`)
   },
 
-  async workspace(edition: string): Promise<WorkspaceDoc | null> {
-    try {
-      return await request<WorkspaceDoc>(`/workspace/${edition}`)
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) return null
-      throw err
-    }
-  },
-
-  saveWorkspace(
+  saveLocal(
     edition: string,
     canonical: Canonical,
-    rules: PageRules,
-    base: BaseInfo
-  ): Promise<{ manifest: Manifest }> {
-    return request(`/workspace/${edition}`, {
+    rules: PageRules
+  ): Promise<{ saved: string }> {
+    return request(`/local/${edition}`, {
       method: 'PUT',
-      ...json({ canonical, rules, base }),
+      ...json({ canonical, rules }),
     })
   },
 
-  discardWorkspace(edition: string): Promise<unknown> {
-    return request(`/workspace/${edition}`, { method: 'DELETE' })
-  },
-
-  exportEdition(
-    edition: string
-  ): Promise<{ dir: string; report: ExportReport }> {
+  exportEdition(edition: string): Promise<{ dir: string; report: ExportReport }> {
     return request('/export', { method: 'POST', ...json({ edition }) })
   },
 

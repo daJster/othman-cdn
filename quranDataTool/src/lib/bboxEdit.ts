@@ -6,6 +6,7 @@ import {
   type Canonical,
   type NormBBox,
   type PageRule,
+  type PageRules,
   type Rect,
 } from '../../shared/format'
 
@@ -185,7 +186,8 @@ export function moveFrameEdge(frame: Rect, edge: FrameEdge, value: number): Rect
  */
 export function fixOverlaps(
   c: Canonical,
-  page: number
+  page: number,
+  allowVertical = true
 ): { canonical: Canonical; fixed: number; remaining: string[] } {
   const remaining = new Set<string>()
   let doc = c
@@ -213,6 +215,19 @@ export function fixOverlaps(
     const overlapRight = Math.min(a.box.right, b.box.right)
     const width = overlapRight - overlapLeft
     if (width < MIN_BOX_SIZE * 2) {
+      if (allowVertical) {
+        const upper = a.box.top <= b.box.top ? a : b
+        const lower = upper === a ? b : a
+        const overlapTop = Math.max(upper.box.top, lower.box.top)
+        const overlapBottom = Math.min(upper.box.bottom, lower.box.bottom)
+        if (overlapBottom - overlapTop >= MIN_BOX_SIZE * 2) {
+          const vcut = overlapTop + (overlapBottom - overlapTop) / 2
+          doc = setBox(doc, { surah: upper.surah, ayah: upper.ayah, index: upper.index }, { ...upper.box, bottom: vcut })
+          doc = setBox(doc, { surah: lower.surah, ayah: lower.ayah, index: lower.index }, { ...lower.box, top: vcut })
+          fixed++
+          continue
+        }
+      }
       remaining.add(`${a.surah}:${a.ayah} box ${a.index + 1} and ${b.surah}:${b.ayah} box ${b.index + 1}`)
       return { canonical: doc, fixed, remaining: [...remaining] }
     }
@@ -227,7 +242,10 @@ export function fixOverlaps(
 }
 
 /** Fixes overlaps on every page of the edition, as one change. */
-export function fixAllOverlaps(c: Canonical): { canonical: Canonical; fixed: number; remaining: string[] } {
+export function fixAllOverlaps(
+  c: Canonical,
+  rules: PageRules = {}
+): { canonical: Canonical; fixed: number; remaining: string[] } {
   const pages = new Set<number>()
   for (const data of Object.values(c.surahs)) {
     for (const entry of Object.values(data.ayat)) pages.add(entry.page_num)
@@ -238,7 +256,7 @@ export function fixAllOverlaps(c: Canonical): { canonical: Canonical; fixed: num
   const remaining: string[] = []
   for (const page of [...pages].sort((a, b) => a - b)) {
     if (overlapPairs(doc, page).length === 0) continue
-    const result = fixOverlaps(doc, page)
+    const result = fixOverlaps(doc, page, !rules[String(page)])
     doc = result.canonical
     fixed += result.fixed
     remaining.push(...result.remaining)

@@ -1,21 +1,15 @@
 import { useCallback, useEffect, useReducer } from 'react'
-import { api, type SourceChoice, type WorkspaceDoc } from '@/lib/api'
-import type { BaseInfo, Canonical, PageRule, PageRules } from '../../shared/format'
+import { api } from '@/lib/api'
+import type { BaseInfo, Canonical, PageRule, PageRules, SourceId } from '../../shared/format'
 
 const HISTORY_LIMIT = 200
-
-type WorkspaceState = {
-  exists: boolean
-  baseChanged: boolean | null
-}
 
 type State = {
   status: 'idle' | 'loading' | 'ready' | 'error'
   error: string | null
+  source: SourceId | null
   edition: string | null
-  origin: SourceChoice | null
   base: BaseInfo | null
-  workspace: WorkspaceState
   saved: Canonical | null
   past: Canonical[]
   present: Canonical | null
@@ -26,29 +20,23 @@ type State = {
 }
 
 type Action =
-  | { type: 'loading'; edition: string; origin: SourceChoice }
-  | {
-      type: 'loaded'
-      canonical: Canonical
-      rules: PageRules
-      base: BaseInfo
-      workspace: WorkspaceState
-    }
+  | { type: 'loading'; source: SourceId; edition: string }
+  | { type: 'loaded'; canonical: Canonical; rules: PageRules; base: BaseInfo }
   | { type: 'failed'; error: string }
   | { type: 'edit'; next: Canonical }
   | { type: 'setRules'; rules: PageRules }
   | { type: 'undo' }
   | { type: 'redo' }
-  | { type: 'saved'; base: BaseInfo }
+  | { type: 'saved' }
   | { type: 'reload' }
+  | { type: 'reset' }
 
 const initial: State = {
   status: 'idle',
   error: null,
+  source: null,
   edition: null,
-  origin: null,
   base: null,
-  workspace: { exists: false, baseChanged: null },
   saved: null,
   past: [],
   present: null,
@@ -65,8 +53,8 @@ function reducer(state: State, action: Action): State {
         ...state,
         status: 'loading',
         error: null,
+        source: action.source,
         edition: action.edition,
-        origin: action.origin,
         present: null,
         saved: null,
         past: [],
@@ -77,7 +65,6 @@ function reducer(state: State, action: Action): State {
         ...state,
         status: 'ready',
         base: action.base,
-        workspace: action.workspace,
         saved: action.canonical,
         present: action.canonical,
         rules: action.rules,
@@ -96,11 +83,10 @@ function reducer(state: State, action: Action): State {
       return { ...state, rules: action.rules }
     case 'undo': {
       if (!state.present || state.past.length === 0) return state
-      const previous = state.past[state.past.length - 1]
       return {
         ...state,
         past: state.past.slice(0, -1),
-        present: previous,
+        present: state.past[state.past.length - 1],
         future: [state.present, ...state.future],
       }
     }
@@ -115,53 +101,23 @@ function reducer(state: State, action: Action): State {
       }
     }
     case 'saved':
-      return {
-        ...state,
-        saved: state.present,
-        savedRules: state.rules,
-        base: action.base,
-        workspace: { exists: true, baseChanged: false },
-      }
+      return { ...state, saved: state.present, savedRules: state.rules }
     case 'reload':
       return { ...state, reloadKey: state.reloadKey + 1 }
+    case 'reset':
+      return { ...initial }
   }
 }
 
-async function load(origin: SourceChoice, edition: string): Promise<{
-  canonical: Canonical
-  rules: PageRules
-  base: BaseInfo
-  workspace: WorkspaceState
-}> {
-  if (origin === 'workspace') {
-    const ws: WorkspaceDoc | null = await api.workspace(edition)
-    if (!ws) throw new Error(`There is no workspace copy of "${edition}" yet.`)
-    return {
-      canonical: ws.canonical,
-      rules: ws.rules,
-      base: ws.manifest.base,
-      workspace: { exists: true, baseChanged: ws.baseChanged },
-    }
-  }
-
-  const [data, ws] = await Promise.all([api.bboxes(origin, edition), api.workspace(edition)])
-  return {
-    canonical: data.canonical,
-    rules: ws?.rules ?? {},
-    base: data.base,
-    workspace: { exists: ws !== null, baseChanged: null },
-  }
-}
-
-export function useBBoxSession(origin: SourceChoice, edition: string | null) {
+export function useBBoxSession(source: SourceId, edition: string | null) {
   const [state, dispatch] = useReducer(reducer, initial)
 
   useEffect(() => {
     if (!edition) return
     let active = true
-    dispatch({ type: 'loading', edition, origin })
-    load(origin, edition).then(
-      (result) => active && dispatch({ type: 'loaded', ...result }),
+    dispatch({ type: 'loading', source, edition })
+    api.bboxes(source, edition).then(
+      (data) => active && dispatch({ type: 'loaded', ...data }),
       (err: unknown) =>
         active &&
         dispatch({
@@ -172,7 +128,7 @@ export function useBBoxSession(origin: SourceChoice, edition: string | null) {
     return () => {
       active = false
     }
-  }, [origin, edition, state.reloadKey])
+  }, [source, edition, state.reloadKey])
 
   const edit = useCallback(
     (fn: (c: Canonical) => Canonical) => {
@@ -196,16 +152,12 @@ export function useBBoxSession(origin: SourceChoice, edition: string | null) {
   const redo = useCallback(() => dispatch({ type: 'redo' }), [])
 
   const save = useCallback(async () => {
-    if (!state.edition || !state.present || !state.base) return
-    const result = await api.saveWorkspace(state.edition, state.present, state.rules, state.base)
-    dispatch({ type: 'saved', base: result.manifest.base })
-  }, [state.edition, state.present, state.rules, state.base])
+    if (!state.edition || !state.present) return
+    await api.saveLocal(state.edition, state.present, state.rules)
+    dispatch({ type: 'saved' })
+  }, [state.edition, state.present, state.rules])
 
-  const discard = useCallback(async () => {
-    if (!state.edition) return
-    await api.discardWorkspace(state.edition)
-    dispatch({ type: 'reload' })
-  }, [state.edition])
+  const reload = useCallback(() => dispatch({ type: 'reload' }), [])
 
   const dirty =
     (state.present !== null && state.present !== state.saved) || state.rules !== state.savedRules
@@ -213,12 +165,11 @@ export function useBBoxSession(origin: SourceChoice, edition: string | null) {
   return {
     status: state.status,
     error: state.error,
+    source: state.source,
     edition: state.edition,
-    origin: state.origin,
     base: state.base,
     canonical: state.present,
     rules: state.rules,
-    workspace: state.workspace,
     dirty,
     canUndo: state.past.length > 0,
     canRedo: state.future.length > 0,
@@ -227,6 +178,6 @@ export function useBBoxSession(origin: SourceChoice, edition: string | null) {
     undo,
     redo,
     save,
-    discard,
+    reload,
   }
 }

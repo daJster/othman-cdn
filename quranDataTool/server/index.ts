@@ -1,12 +1,12 @@
 import http from 'node:http'
 import { loadConfig, type Config } from './config.ts'
 import { ExportError, exportEdition, listExports } from './export.ts'
-import { listSources, readEditions, readSource, SourceError } from './sources.ts'
-import { discardWorkspace, readWorkspace, writeWorkspace } from './workspace.ts'
+import { InitError, localStatus, startInit } from './init.ts'
+import { readLocalEdition, writeLocalEdition } from './local.ts'
+import { listSources, readEditions, readPage, readSource, SourceError } from './sources.ts'
 import {
   canonicalRelPath,
   validateCanonical,
-  type BaseInfo,
   type Canonical,
   type PageRules,
   type SourceId,
@@ -33,8 +33,8 @@ const server = http.createServer(async (req, res) => {
   try {
     await route(config, req, res)
   } catch (err) {
-    if (err instanceof HttpError || err instanceof ExportError) {
-      sendJson(res, err.status, { error: err.message, details: err.details })
+    if (err instanceof HttpError || err instanceof ExportError || err instanceof InitError) {
+      sendJson(res, 'status' in err ? err.status : 409, { error: err.message, details: (err as HttpError).details })
     } else if (err instanceof SourceError) {
       sendJson(res, 502, { error: err.message })
     } else {
@@ -47,8 +47,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(config.port, () => {
   console.log(`[quran-data-tool] API listening on http://localhost:${config.port}`)
   console.log(`[quran-data-tool] remote=${config.remoteBase}`)
-  console.log(`[quran-data-tool] local=${config.localRoot ?? '(not configured)'}`)
-  console.log(`[quran-data-tool] workspace=${config.workspaceRoot}`)
+  console.log(`[quran-data-tool] local=${config.localRoot}`)
   console.log(`[quran-data-tool] exports=${config.exportRoot}`)
 })
 
@@ -67,21 +66,26 @@ async function route(config: Config, req: http.IncomingMessage, res: http.Server
     return sendJson(res, 200, { exports: await listExports(config) })
   }
 
+  if (a === 'local' && b === 'status' && method === 'GET') {
+    return sendJson(res, 200, await localStatus(config))
+  }
+
+  if (a === 'local' && b === 'init' && method === 'POST') {
+    const body = await readJson(req)
+    const editions = Array.isArray(body.editions)
+      ? (body.editions as unknown[]).filter((x): x is string => typeof x === 'string')
+      : undefined
+    return sendJson(res, 202, startInit(config, { pages: body.pages !== false, editions }))
+  }
+
   if (a === 'export' && method === 'POST') {
     const body = await readJson(req)
     const edition = assertEdition(body.edition)
-    const result = await exportEdition(config, edition)
-    return sendJson(res, 201, result)
+    return sendJson(res, 201, await exportEdition(config, edition))
   }
 
-  if (a === 'workspace' && b) {
-    const edition = assertEdition(b)
-    if (method === 'GET') return getWorkspace(config, edition, res)
-    if (method === 'PUT') return putWorkspace(config, edition, req, res)
-    if (method === 'DELETE') {
-      await discardWorkspace(config, edition)
-      return sendJson(res, 200, { discarded: edition })
-    }
+  if (a === 'local' && b && method === 'PUT') {
+    return putLocal(config, assertEdition(b), req, res)
   }
 
   if (isSource(a) && b === 'editions' && method === 'GET') {
@@ -90,11 +94,17 @@ async function route(config: Config, req: http.IncomingMessage, res: http.Server
 
   if (isSource(a) && b && c === 'bboxes' && method === 'GET') {
     const edition = assertEdition(b)
+    if (a === 'local') {
+      const local = await readLocalEdition(config, edition)
+      if (!local) throw new HttpError(404, `No local copy of "${edition}" yet. Create the local copy first.`)
+      return sendJson(res, 200, { canonical: local.canonical, rules: local.rules, base: local.base })
+    }
     const file = await readSource(config, a, canonicalRelPath(edition))
     if (!file) throw new HttpError(404, `No canonical file for "${edition}" in ${a}.`)
     return sendJson(res, 200, {
       canonical: JSON.parse(file.bytes.toString('utf8')) as Canonical,
-      base: { source: a, url: file.url, sha256: file.sha256 } satisfies BaseInfo,
+      rules: {},
+      base: { source: a, url: file.url, sha256: file.sha256 },
     })
   }
 
@@ -102,7 +112,7 @@ async function route(config: Config, req: http.IncomingMessage, res: http.Server
     const edition = assertEdition(b)
     const page = d.replace(/\.png$/, '')
     if (!PAGE_RE.test(page)) throw new HttpError(400, 'Invalid page number.')
-    const file = await readSource(config, a, `${edition}/pages/${page.padStart(3, '0')}.png`)
+    const file = await readPage(config, a, `${edition}/pages/${page.padStart(3, '0')}.png`)
     if (!file) throw new HttpError(404, `Page ${page} not found in ${a}.`)
     res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' })
     return res.end(file.bytes)
@@ -111,46 +121,29 @@ async function route(config: Config, req: http.IncomingMessage, res: http.Server
   throw new HttpError(404, `No route for ${method} ${url.pathname}`)
 }
 
-async function getWorkspace(config: Config, edition: string, res: http.ServerResponse) {
-  const ws = await readWorkspace(config, edition)
-  if (!ws) throw new HttpError(404, `No workspace copy for "${edition}".`)
-
-  const current = await readSource(config, ws.manifest.base.source, canonicalRelPath(edition)).catch(
-    () => null
-  )
-  const baseChanged = current ? current.sha256 !== ws.manifest.base.sha256 : null
-  return sendJson(res, 200, { ...ws, baseChanged })
-}
-
-async function putWorkspace(config: Config, edition: string, req: http.IncomingMessage, res: http.ServerResponse) {
+async function putLocal(
+  config: Config,
+  edition: string,
+  req: http.IncomingMessage,
+  res: http.ServerResponse
+) {
   const body = await readJson(req)
   const canonical = body.canonical as Canonical | undefined
-  const base = body.base as BaseInfo | undefined
-  if (!canonical || !canonical.surahs || !base || !isSource(base.source)) {
-    throw new HttpError(400, 'Body must contain canonical and base.')
-  }
-
-  const editions = await readEditions(config, base.source)
-  const meta = Object.values(editions).find((e) => e.name === edition)
-  if (!meta) throw new HttpError(404, `Edition "${edition}" is not in editions.json.`)
-
+  if (!canonical || !canonical.surahs) throw new HttpError(400, 'Body must contain canonical.')
   const rules = (body.rules as PageRules | undefined) ?? {}
+
+  const editions = await readEditions(config, 'local')
+  const meta = Object.values(editions).find((e) => e.name === edition)
+  if (!meta) throw new HttpError(404, `Edition "${edition}" is not in the local editions.json.`)
+
   const issues = validateCanonical(canonical, meta, rules)
   const errors = issues.filter((i) => i.level === 'error')
   if (errors.length > 0) {
     throw new HttpError(422, `Save blocked: ${errors.length} validation error(s).`, errors)
   }
 
-  const existing = await readWorkspace(config, edition)
-  const manifest = await writeWorkspace(
-    config,
-    edition,
-    canonical,
-    rules,
-    base,
-    existing?.manifest.createdAt ?? new Date().toISOString()
-  )
-  return sendJson(res, 200, { manifest, issues })
+  await writeLocalEdition(config, edition, canonical, rules)
+  return sendJson(res, 200, { saved: edition, issues })
 }
 
 function isSource(value: string | undefined): value is SourceId {

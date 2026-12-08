@@ -8,6 +8,7 @@ import {
   Lock,
   LockOpen,
   MousePointer2,
+  Plus,
   Redo2,
   RotateCcw,
   Save,
@@ -36,7 +37,8 @@ import { PageStage, type StageMode } from '@/components/PageStage'
 import { InspectorPanel } from '@/components/InspectorPanel'
 import { PageRulePanel } from '@/components/PageRulePanel'
 import { ThemeToggle } from '@/components/ThemeToggle'
-import { api, type SourceChoice, type SourceInfo } from '@/lib/api'
+import { api, type SourceInfo } from '@/lib/api'
+import { InitDialog } from '@/components/InitDialog'
 import {
   addBox,
   parseLocation,
@@ -72,15 +74,15 @@ const clamp = (value: number, min: number, max: number) =>
 
 type Feedback = { tone: 'success' | 'error' | 'info'; text: string }
 
-const SOURCE_LABEL: Record<SourceChoice, string> = {
+const SOURCE_LABEL: Record<SourceId, string> = {
   remote: 'Remote CDN',
-  local: 'Local tree',
-  workspace: 'Workspace copy',
+  local: 'Local',
 }
 
 export default function BBoxReviewPage() {
-  const [origin, setOrigin] = useState<SourceChoice>('remote')
-  const pageSource: SourceId = origin === 'local' ? 'local' : 'remote'
+  const [source, setSource] = useState<SourceId>('remote')
+  const [initOpen, setInitOpen] = useState(false)
+  const [sourceRefresh, setSourceRefresh] = useState(0)
 
   const [sources, setSources] = useState<SourceInfo[]>([])
   const [editions, setEditions] = useState<EditionMap | null>(null)
@@ -99,13 +101,13 @@ export default function BBoxReviewPage() {
 
   useEffect(() => {
     api.sources().then(setSources, () => setSources([]))
-  }, [])
+  }, [sourceRefresh])
 
   useEffect(() => {
     let active = true
     setEditions(null)
     setEditionsError(null)
-    api.editions(pageSource).then(
+    api.editions(source).then(
       (data) => active && setEditions(data),
       (err: unknown) =>
         active && setEditionsError(err instanceof Error ? err.message : String(err))
@@ -113,14 +115,14 @@ export default function BBoxReviewPage() {
     return () => {
       active = false
     }
-  }, [pageSource])
+  }, [source, sourceRefresh])
 
   const editionKeys = editions ? Object.keys(editions) : []
   const activeKey =
     editionKey && editions?.[editionKey] ? editionKey : (editionKeys[0] ?? null)
   const meta = activeKey && editions ? editions[activeKey] : null
 
-  const session = useBBoxSession(origin, meta?.name ?? null)
+  const session = useBBoxSession(source, meta?.name ?? null)
   const canonical = session.canonical
 
   const page = meta
@@ -156,7 +158,7 @@ export default function BBoxReviewPage() {
 
   const fixIt = () => {
     if (!canonical) return
-    const result = fixAllOverlaps(canonical)
+    const result = fixAllOverlaps(canonical, session.rules)
     if (result.fixed === 0) {
       setFeedback({ tone: 'info', text: 'No overlapping boxes could be fixed automatically.' })
       return
@@ -184,17 +186,17 @@ export default function BBoxReviewPage() {
     if (!meta || page === null) return
     for (let p = page - PREFETCH_RADIUS; p <= page + PREFETCH_RADIUS; p++) {
       if (p >= meta.first_page && p <= meta.last_page) {
-        new Image().src = api.pageUrl(pageSource, meta.name, p)
+        new Image().src = api.pageUrl(source, meta.name, p)
       }
     }
-  }, [meta, page, pageSource])
+  }, [meta, page, source])
 
   const confirmDiscardEdits = () =>
     !session.dirty || window.confirm('You have unsaved changes. Discard them?')
 
-  const changeOrigin = (next: SourceChoice) => {
-    if (next === origin || !confirmDiscardEdits()) return
-    setOrigin(next)
+  const changeSource = (next: SourceId) => {
+    if (next === source || !confirmDiscardEdits()) return
+    setSource(next)
     setRequestedPage(null)
     setSelection(null)
     setFeedback(null)
@@ -294,10 +296,10 @@ export default function BBoxReviewPage() {
     })
   }
 
+  const localReady = source === 'local'
   const ready = session.status === 'ready' && canonical && meta && page !== null
-  const canSave = ready && session.dirty && errorCount === 0 && !busy
-  const canExport =
-    ready && !session.dirty && session.workspace.exists && errorCount === 0 && !busy
+  const canSave = ready && localReady && session.dirty && errorCount === 0 && !busy
+  const canExport = ready && localReady && !session.dirty && errorCount === 0 && !busy
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -357,7 +359,7 @@ export default function BBoxReviewPage() {
     setBusy(true)
     try {
       await session.save()
-      setFeedback({ tone: 'success', text: `Saved the workspace copy of ${meta?.name}.` })
+      setFeedback({ tone: 'success', text: `Saved ${meta?.name} to the local copy.` })
     } catch (err) {
       setFeedback({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
     } finally {
@@ -381,16 +383,6 @@ export default function BBoxReviewPage() {
     }
   }
 
-  const onDiscardWorkspace = async () => {
-    if (!window.confirm(`Discard the workspace copy of ${meta?.name}? This cannot be undone.`)) return
-    try {
-      await session.discard()
-      setFeedback({ tone: 'info', text: 'Workspace copy discarded.' })
-    } catch (err) {
-      setFeedback({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
-    }
-  }
-
   if (editionsError) {
     return (
       <div className="p-6">
@@ -402,16 +394,16 @@ export default function BBoxReviewPage() {
     )
   }
 
-  const statusLabel = session.dirty
-    ? 'Unsaved changes'
-    : session.workspace.exists
-      ? 'Workspace saved'
-      : 'Source copy'
+  const statusLabel = !localReady
+    ? 'Remote (read-only)'
+    : session.dirty
+      ? 'Unsaved changes'
+      : 'Saved locally'
 
-  const sourceOptions: Array<{ value: SourceChoice; label: string; available: boolean }> = [
-    ...sources.map((s) => ({ value: s.id as SourceChoice, label: s.label, available: s.available })),
-    { value: 'workspace', label: SOURCE_LABEL.workspace, available: true },
-  ]
+  const sourceOptions = (['remote', 'local'] as const).map((id) => {
+    const info = sources.find((s) => s.id === id)
+    return { value: id, label: SOURCE_LABEL[id], available: info?.available ?? id === 'remote' }
+  })
 
   const isFirst = !!meta && page !== null && page <= meta.first_page
   const isLast = !!meta && page !== null && page >= meta.last_page
@@ -427,21 +419,32 @@ export default function BBoxReviewPage() {
         <h1 className="text-sm font-semibold tracking-tight">BBox review</h1>
         <Separator orientation="vertical" className="h-5" />
 
-        <Select value={origin} onValueChange={(v) => changeOrigin(v as SourceChoice)}>
-          <SelectTrigger size="sm" aria-label="Source">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              <SelectLabel>Source</SelectLabel>
-              {sourceOptions.map((s) => (
-                <SelectItem key={s.value} value={s.value} disabled={!s.available}>
-                  {s.label}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
+        <div className="flex items-center gap-1">
+          <Select value={source} onValueChange={(v) => changeSource(v as SourceId)}>
+            <SelectTrigger size="sm" aria-label="Source">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectLabel>Source</SelectLabel>
+                {sourceOptions.map((s) => (
+                  <SelectItem key={s.value} value={s.value} disabled={!s.available}>
+                    {s.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            aria-label="Create local copy"
+            title={localReady ? 'Manage the local copy' : 'Create the local copy from the CDN'}
+            onClick={() => setInitOpen(true)}
+          >
+            <Plus />
+          </Button>
+        </div>
 
         <Select value={activeKey ?? undefined} onValueChange={changeEdition} disabled={!editions}>
           <SelectTrigger size="sm" aria-label="Edition">
@@ -577,11 +580,11 @@ export default function BBoxReviewPage() {
           <Badge variant="secondary" className="tabular-nums">
             {overlays.length} boxes
           </Badge>
-          <Button variant="outline" size="sm" onClick={onSave} disabled={!ready || !session.dirty || errorCount > 0 || busy}>
+          <Button variant="outline" size="sm" onClick={onSave} disabled={!canSave}>
             <Save data-icon="inline-start" />
-            Save workspace
+            Save local
           </Button>
-          <Button variant="outline" size="sm" onClick={onExport} disabled={!ready || session.dirty || !session.workspace.exists || errorCount > 0 || busy}>
+          <Button variant="outline" size="sm" onClick={onExport} disabled={!canExport}>
             <Download data-icon="inline-start" />
             Export
           </Button>
@@ -600,29 +603,19 @@ export default function BBoxReviewPage() {
 
           {session.status === 'loading' && (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Spinner /> Loading {meta?.name ?? 'edition'} from {SOURCE_LABEL[origin]}…
+              <Spinner /> Loading {meta?.name ?? 'edition'} from {SOURCE_LABEL[source]}…
             </div>
           )}
 
-          {ready && session.origin !== 'workspace' && session.workspace.exists && (
+          {ready && !localReady && (
             <Alert>
-              <AlertTitle>A workspace copy of {meta?.name} exists</AlertTitle>
+              <AlertTitle>Remote CDN is read-only</AlertTitle>
               <AlertDescription className="flex flex-wrap items-center gap-2">
-                <span>You are viewing the {SOURCE_LABEL[origin].toLowerCase()}.</span>
-                <Button size="sm" variant="outline" onClick={() => changeOrigin('workspace')}>
-                  Open workspace
-                </Button>
-                <Button size="sm" variant="ghost" onClick={onDiscardWorkspace}>
-                  Discard workspace
+                <span>Create the local copy with the + button to edit and save.</span>
+                <Button size="sm" variant="outline" onClick={() => setInitOpen(true)}>
+                  Create local copy
                 </Button>
               </AlertDescription>
-            </Alert>
-          )}
-
-          {ready && session.origin === 'workspace' && session.workspace.baseChanged && (
-            <Alert>
-              <AlertTitle>The source changed after this workspace was created</AlertTitle>
-              <AlertDescription>Review your edits before exporting.</AlertDescription>
             </Alert>
           )}
 
@@ -671,7 +664,7 @@ export default function BBoxReviewPage() {
 
         {ready && (
           <PageStage
-            src={api.pageUrl(pageSource, meta.name, page)}
+            src={api.pageUrl(source, meta.name, page)}
             alt={`${meta.name} page ${page}`}
             overlays={overlays}
             selected={selection}
@@ -710,6 +703,18 @@ export default function BBoxReviewPage() {
         </aside>
       )}
       </div>
+
+      <InitDialog
+        open={initOpen}
+        onOpenChange={setInitOpen}
+        onDone={() => {
+          setSourceRefresh((n) => n + 1)
+          setSource('local')
+          setRequestedPage(null)
+          setSelection(null)
+          session.reload()
+        }}
+      />
     </div>
   )
 }

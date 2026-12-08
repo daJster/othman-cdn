@@ -2,10 +2,19 @@ import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Progress } from '@/components/ui/progress'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { PageRulePanel } from '@/components/PageRulePanel'
+import type { JobState } from '@/components/JobDialog'
 import type { PageRule } from '../../shared/format'
 
 type ToolSidebarProps = {
@@ -15,9 +24,11 @@ type ToolSidebarProps = {
   onWordViewChange: (value: boolean) => void
   hasSelection: boolean
   busy: boolean
-  job: { done: number; total: number } | null
+  job: JobState | null
+  parallelism: number
+  onParallelismChange: (value: number) => void
   onSplit: (scope: 'ayah' | 'page' | 'quran') => void
-  onCancel: () => void
+  onOpenJob: () => void
   rule: {
     page: number | null
     rule: PageRule | null
@@ -25,6 +36,8 @@ type ToolSidebarProps = {
     onChange: (rule: PageRule) => void
   }
 }
+
+const WORKERS = ['1', '2', '4', '6', '8']
 
 export function ToolSidebar({
   wordGap,
@@ -34,8 +47,10 @@ export function ToolSidebar({
   hasSelection,
   busy,
   job,
+  parallelism,
+  onParallelismChange,
   onSplit,
-  onCancel,
+  onOpenJob,
   rule,
 }: ToolSidebarProps) {
   return (
@@ -58,6 +73,25 @@ export function ToolSidebar({
             Larger values split only at wider gaps; smaller values split between closer words.
           </p>
 
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-muted-foreground">Parallel workers</span>
+            <Select value={String(parallelism)} onValueChange={(v) => onParallelismChange(Number(v))}>
+              <SelectTrigger size="sm" className="w-20" aria-label="Parallel workers">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectLabel>Workers</SelectLabel>
+                  {WORKERS.map((w) => (
+                    <SelectItem key={w} value={w}>
+                      {w}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+
           <div className="mt-1 flex flex-col gap-1.5">
             <Button size="sm" variant="outline" className="justify-start" disabled={!hasSelection || busy} onClick={() => onSplit('ayah')}>
               Split selected ayah
@@ -71,16 +105,12 @@ export function ToolSidebar({
           </div>
 
           {job && (
-            <div className="flex flex-col gap-2 pt-1">
-              <div className="flex justify-between text-xs text-muted-foreground">
-                <span>Working…</span>
-                <span className="tabular-nums">
-                  {job.done} / {job.total}
-                </span>
-              </div>
-              <Progress value={job.total ? Math.round((job.done / job.total) * 100) : 0} />
-              <Button size="sm" variant="ghost" onClick={onCancel}>
-                Stop after this page
+            <div className="flex items-center justify-between gap-2 rounded-md border p-2 text-xs">
+              <span className="tabular-nums text-muted-foreground">
+                {job.running ? 'Running' : 'Finished'} · {job.done}/{job.total}
+              </span>
+              <Button size="sm" variant="ghost" onClick={onOpenJob}>
+                View job
               </Button>
             </div>
           )}

@@ -153,3 +153,17 @@ The left menu holds collapsible sections:
 
 The **Actions** select in the top bar repeats the split scopes plus "Segment page
 (ornaments)", "Fix overlaps" and "Reset rule".
+
+## 10. Async jobs
+
+Word splitting is queued per ayah: one task per ayah, pulled by a worker pool
+(default 4 workers, selectable 1-8 in the left menu), bounded by a counting
+semaphore. Page segmentation is memoised per page and runs behind its own
+semaphore, so a page image is analysed once even when many ayah tasks need it.
+A word that falls inside several overlapping ayah boxes is claimed by the ayah
+with the lowest absolute number, so concurrent workers never duplicate it.
+
+A **job dialog** opens when work starts: scope, ayat processed / total, percent,
+elapsed time, and Stop (finish in-flight tasks, keep completed pages) or Hide.
+The sidebar keeps a compact "Running x/y" entry with **View job**. Results are
+applied to the latest document, so edits made while the job runs are kept.

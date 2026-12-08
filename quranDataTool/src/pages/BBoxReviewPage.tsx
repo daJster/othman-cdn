@@ -39,6 +39,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { PageStage, type StageMode } from '@/components/PageStage'
 import { InspectorPanel } from '@/components/InspectorPanel'
 import { ToolSidebar } from '@/components/ToolSidebar'
+import { JobDialog, type JobState } from '@/components/JobDialog'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { api, type SourceInfo } from '@/lib/api'
 import { InitDialog } from '@/components/InitDialog'
@@ -58,7 +59,15 @@ import {
   type Selection,
 } from '@/lib/bboxEdit'
 import { buildPageOverlays } from '@/lib/overlays'
-import { DEFAULT_SEGMENT, loadImage, segmentPage, wordsInBox } from '@/lib/segment'
+import {
+  DEFAULT_SEGMENT,
+  loadImage,
+  segmentPage,
+  wordIdsInBox,
+  wordsInBox,
+  type SegmentedPage,
+} from '@/lib/segment'
+import { runPool, Semaphore } from '@/lib/pool'
 import { useBBoxSession } from '@/hooks/useBBoxSession'
 import {
   ayahsOnPage,
@@ -98,7 +107,9 @@ export default function BBoxReviewPage() {
   const [action, setAction] = useState('')
   const [wordGap, setWordGap] = useState(DEFAULT_SEGMENT.wordGap)
   const [wordView, setWordView] = useState(false)
-  const [splitJob, setSplitJob] = useState<{ done: number; total: number } | null>(null)
+  const [parallelism, setParallelism] = useState(4)
+  const [job, setJob] = useState<JobState | null>(null)
+  const [jobOpen, setJobOpen] = useState(false)
   const cancelRef = useRef(false)
   const [sourceRefresh, setSourceRefresh] = useState(0)
 
@@ -314,76 +325,146 @@ export default function BBoxReviewPage() {
       return
     }
 
-    setBusy(true)
-    cancelRef.current = false
+    type Task = { surah: string; ayah: string; page: number; absolute: number }
+    const tasks: Task[] = []
+    const areas = new Map<string, NormBBox>()
+    const pageFrames = new Map<number, NormBBox>()
+
     const pages =
       scope === 'quran'
         ? Array.from({ length: meta.last_page - meta.first_page + 1 }, (_, i) => meta.first_page + i)
         : [page]
-    const total = pages.length
-    setSplitJob({ done: 0, total })
-    const loadingId = toast.loading(`Splitting words… 0 / ${total}`)
 
-    try {
-      const found = new Map<string, { surah: string; ayah: string; boxes: NormBBox[] }>()
-      let done = 0
+    for (const p of pages) {
+      let ayat = ayahsOnPage(canonical, p)
+      if (scope === 'ayah' && selection) {
+        ayat = ayat.filter((a) => a.surah === selection.surah && a.ayah === selection.ayah)
+      }
+      const frame = unionBoxes(ayat.flatMap((a) => a.entry.bboxes))
+      if (!frame) continue
+      pageFrames.set(p, frame)
+      for (const a of ayat) {
+        const area = unionBoxes(a.entry.bboxes)
+        if (!area) continue
+        areas.set(`${a.surah}:${a.ayah}`, area)
+        tasks.push({ surah: a.surah, ayah: a.ayah, page: p, absolute: a.entry.absolute_number })
+      }
+    }
 
-      for (const p of pages) {
-        let ayat = ayahsOnPage(canonical, p)
-        if (scope === 'ayah' && selection) {
-          ayat = ayat.filter((a) => a.surah === selection.surah && a.ayah === selection.ayah)
-        }
-        ayat.sort((a, b) => a.entry.absolute_number - b.entry.absolute_number)
+    if (tasks.length === 0) {
+      toast.info('No ayat with boxes to split.')
+      return
+    }
 
-        const frame = unionBoxes(ayat.flatMap((a) => a.entry.bboxes))
-        if (frame) {
+    cancelRef.current = false
+    setBusy(true)
+    let done = 0
+    setJob({
+      scope,
+      done: 0,
+      total: tasks.length,
+      running: true,
+      stopping: false,
+      startedAt: Date.now(),
+      finishedAt: null,
+    })
+    setJobOpen(true)
+
+    const segments = new Map<number, Promise<SegmentedPage>>()
+    const resolvedSegments = new Map<number, SegmentedPage>()
+    const segmentSemaphore = new Semaphore(Math.min(3, parallelism))
+
+    const pageSegment = (p: number) => {
+      let pending = segments.get(p)
+      if (!pending) {
+        const frame = pageFrames.get(p) ?? { top: 0, left: 0, bottom: 1, right: 1 }
+        pending = segmentSemaphore.run(async () => {
           const img = await loadImage(api.pageUrl(source, meta.name, p))
           const seg = segmentPage(img, expandRect(frame, 0.02), { ...DEFAULT_SEGMENT, wordGap })
-          const pageRule = session.rules[String(p)] ?? null
-          const claimed = new Set<string>()
-          for (const a of ayat) {
-            const area = unionBoxes(a.entry.bboxes)
-            if (!area) continue
-            const words = wordsInBox(seg.words, area)
-              .filter((w) => {
-                const key = `${w.top.toFixed(4)}:${w.left.toFixed(4)}`
-                if (claimed.has(key)) return false
-                claimed.add(key)
-                return true
-              })
-              .map((w) => (pageRule ? constrainBox(w, pageRule) : w))
-            if (words.length > 0) {
-              found.set(`${a.surah}:${a.ayah}`, { surah: a.surah, ayah: a.ayah, boxes: words })
-            }
-          }
-        }
+          resolvedSegments.set(p, seg)
+          return seg
+        })
+        segments.set(p, pending)
+      }
+      return pending
+    }
 
-        done++
-        setSplitJob({ done, total })
-        toast.loading(`Splitting words… ${done} / ${total}`, { id: loadingId })
-        if (cancelRef.current && scope === 'quran') break
+    try {
+      const claims = new Map<string, { page: number; absolute: number; ids: number[] }>()
+      await runPool(
+        tasks,
+        parallelism,
+        async (task) => {
+          const seg = await pageSegment(task.page)
+          const area = areas.get(`${task.surah}:${task.ayah}`)
+          if (!area) return
+          const ids = wordIdsInBox(seg.words, area)
+          if (ids.length > 0) {
+            claims.set(`${task.surah}:${task.ayah}`, { page: task.page, absolute: task.absolute, ids })
+          }
+        },
+        () => cancelRef.current,
+        (count, total) => {
+          done = count
+          setJob((job) => (job ? { ...job, done: count, total } : job))
+        }
+      )
+      // One word can fall inside several overlapping ayah boxes; the lowest
+      // absolute number keeps it so concurrent tasks never duplicate a word.
+      const owner = new Map<string, string>()
+      for (const [key, claim] of claims) {
+        for (const id of claim.ids) {
+          const wordKey = `${claim.page}:${id}`
+          const previous = owner.get(wordKey)
+          const previousAbsolute = previous ? (claims.get(previous)?.absolute ?? Infinity) : Infinity
+          if (claim.absolute <= previousAbsolute) owner.set(wordKey, key)
+        }
       }
 
-      const targets = [...found.values()]
-      if (targets.length === 0) {
-        toast.info('No words were found to split.', { id: loadingId })
+      const targetKeys: string[] = []
+      const boxes: NormBBox[][] = []
+      for (const [key, claim] of claims) {
+        const seg = resolvedSegments.get(claim.page)
+        if (!seg) continue
+        const pageRule = session.rules[String(claim.page)] ?? null
+        const unique = claim.ids
+          .filter((id) => owner.get(`${claim.page}:${id}`) === key)
+          .map((id) => seg.words[id]?.box)
+          .filter((b): b is NormBBox => Boolean(b))
+          .map((b) => (pageRule ? constrainBox(b, pageRule) : b))
+        if (unique.length === 0) continue
+        targetKeys.push(key)
+        boxes.push(unique)
+      }
+
+      if (targetKeys.length === 0) {
+        toast.info('No words were found to split.')
+        setJob((job) => (job ? { ...job, running: false, finishedAt: Date.now() } : job))
         return
       }
-      const applied = setPageBoxes(
-        canonical,
-        targets.map(({ surah, ayah }) => ({ surah, ayah })),
-        targets.map((t) => t.boxes),
-        null
+
+      const targets = targetKeys.map((key) => {
+        const [surah, ayah] = key.split(':')
+        return { surah, ayah }
+      })
+      session.edit((current) => {
+        const applied = setPageBoxes(current, targets, boxes, null)
+        return fixAllOverlaps(applied, session.rules).canonical
+      })
+
+      const boxCount = boxes.reduce((n, b) => n + b.length, 0)
+      const stopped = cancelRef.current
+      setJob((job) =>
+        job ? { ...job, done, running: false, stopping: false, finishedAt: Date.now() } : job
       )
-      const cleaned = fixAllOverlaps(applied, session.rules).canonical
-      session.edit(() => cleaned)
-      const count = targets.reduce((n, t) => n + t.boxes.length, 0)
-      toast.success(`Split words into ${count} boxes across ${targets.length} ayat.`, { id: loadingId })
+      toast.success(
+        `${stopped ? 'Stopped' : 'Split'} words into ${boxCount} boxes across ${targetKeys.length} ayat.`
+      )
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err), { id: loadingId })
+      setJob((job) => (job ? { ...job, running: false, finishedAt: Date.now() } : job))
+      toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
-      setSplitJob(null)
     }
   }
 
@@ -782,11 +863,11 @@ export default function BBoxReviewPage() {
         onWordViewChange={setWordView}
         hasSelection={selection !== null}
         busy={busy}
-        job={splitJob}
+        job={job}
+        parallelism={parallelism}
+        onParallelismChange={setParallelism}
         onSplit={(scope) => void splitWords(scope)}
-        onCancel={() => {
-          cancelRef.current = true
-        }}
+        onOpenJob={() => setJobOpen(true)}
         rule={{ page, rule, onCreate: createRule, onChange: updateRule }}
       />
       <main className="min-h-0 flex-1 overflow-auto bg-muted/40 p-6">
@@ -894,6 +975,16 @@ export default function BBoxReviewPage() {
         </aside>
       )}
       </div>
+
+      <JobDialog
+        job={job}
+        open={jobOpen}
+        onOpenChange={setJobOpen}
+        onStop={() => {
+          cancelRef.current = true
+          setJob((current) => (current ? { ...current, stopping: true } : current))
+        }}
+      />
 
       <InitDialog
         open={initOpen}

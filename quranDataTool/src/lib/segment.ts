@@ -19,6 +19,7 @@ export const DEFAULT_SEGMENT: SegmentOptions = {
 }
 
 export type SegmentedWord = {
+  id: number
   box: NormBBox
   line: number
 }
@@ -173,6 +174,7 @@ export function segmentPage(
         }
       }
       lineWords.push({
+        id: -1,
         box: {
           top: top / h,
           left: run.left / w,
@@ -187,6 +189,10 @@ export function segmentPage(
     lineWords.sort((a, b) => b.box.left - a.box.left)
     words.push(...lineWords)
   }
+
+  words.forEach((word, i) => {
+    word.id = i
+  })
 
   const ornaments = detectOrnaments(data, w, h, { x0, x1, y0, y1 }, lines, median)
 
@@ -307,4 +313,13 @@ export function wordsInBox(words: SegmentedWord[], box: NormBBox): NormBBox[] {
   return words
     .filter((w) => cx(w.box) >= box.left && cx(w.box) <= box.right && cy(w.box) >= box.top && cy(w.box) <= box.bottom)
     .map((w) => w.box)
+}
+
+/** Ids of the words whose centre falls inside `box`. */
+export function wordIdsInBox(words: SegmentedWord[], box: NormBBox): number[] {
+  const cx = (b: NormBBox) => (b.left + b.right) / 2
+  const cy = (b: NormBBox) => (b.top + b.bottom) / 2
+  return words
+    .filter((w) => cx(w.box) >= box.left && cx(w.box) <= box.right && cy(w.box) >= box.top && cy(w.box) <= box.bottom)
+    .map((w) => w.id)
 }

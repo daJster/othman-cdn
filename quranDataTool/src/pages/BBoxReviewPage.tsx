@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import {
   ArrowLeft,
@@ -194,6 +194,42 @@ export default function BBoxReviewPage() {
     setFeedback({ tone: 'success', text: `Removed ayah entry ${issue.location}.` })
   }
 
+  const copyRef = useRef<{ surah: string; ayah: string; box: NormBBox } | null>(null)
+
+  const copySelectedBox = () => {
+    if (!selection || !canonical) return
+    const box = canonical.surahs[selection.surah]?.ayat[selection.ayah]?.bboxes[selection.index]
+    if (!box) return
+    copyRef.current = { surah: selection.surah, ayah: selection.ayah, box }
+    setFeedback({ tone: 'info', text: `Copied the box of ${selection.surah}:${selection.ayah}.` })
+  }
+
+  const pasteBox = () => {
+    const clip = copyRef.current
+    if (!clip) {
+      setFeedback({ tone: 'info', text: 'Nothing copied yet. Select a box and press Ctrl+C.' })
+      return
+    }
+    const entry = canonical?.surahs[clip.surah]?.ayat[clip.ayah]
+    if (!entry) {
+      setFeedback({ tone: 'error', text: `${clip.surah}:${clip.ayah} is not in this edition.` })
+      return
+    }
+    const index = entry.bboxes.length
+    session.edit((c) => addBox(c, clip.surah, clip.ayah, clip.box))
+    if (entry.page_num !== page) setRequestedPage(entry.page_num)
+    setSelection({ surah: clip.surah, ayah: clip.ayah, index })
+    setFeedback({
+      tone: 'success',
+      text: `Pasted a box onto ${clip.surah}:${clip.ayah} (page ${entry.page_num}).`,
+    })
+  }
+
+  const ready = session.status === 'ready' && canonical && meta && page !== null
+  const canSave = ready && session.dirty && errorCount === 0 && !busy
+  const canExport =
+    ready && !session.dirty && session.workspace.exists && errorCount === 0 && !busy
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
@@ -210,6 +246,26 @@ export default function BBoxReviewPage() {
       if (mod && key === 'y') {
         e.preventDefault()
         session.redo()
+        return
+      }
+      if (mod && e.shiftKey && key === 's') {
+        e.preventDefault()
+        if (canExport) void onExport()
+        return
+      }
+      if (mod && key === 's') {
+        e.preventDefault()
+        if (canSave) void onSave()
+        return
+      }
+      if (mod && key === 'c' && selection) {
+        e.preventDefault()
+        copySelectedBox()
+        return
+      }
+      if (mod && key === 'v') {
+        e.preventDefault()
+        pasteBox()
         return
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
@@ -288,7 +344,6 @@ export default function BBoxReviewPage() {
     { value: 'workspace', label: SOURCE_LABEL.workspace, available: true },
   ]
 
-  const ready = session.status === 'ready' && canonical && meta && page !== null
   const isFirst = !!meta && page !== null && page <= meta.first_page
   const isLast = !!meta && page !== null && page >= meta.last_page
 

@@ -167,3 +167,9 @@ A **job dialog** opens when work starts: scope, ayat processed / total, percent,
 elapsed time, and Stop (finish in-flight tasks, keep completed pages) or Hide.
 The sidebar keeps a compact "Running x/y" entry with **View job**. Results are
 applied to the latest document, so edits made while the job runs are kept.
+
+### Page zoom
+
+Scrolling the wheel over the page zone zooms in (scroll up) or out (scroll down)
+by scaling both axes together (30%-200%). Alt+scroll is left for normal panning,
+and the width and height sliders still scale each axis independently.

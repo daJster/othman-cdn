@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import {
@@ -536,6 +536,11 @@ export default function BBoxReviewPage() {
     else if (value === 'reset-rule') createRule()
   }
 
+  const zoomBy = useCallback((factor: number) => {
+    setScaleX((value) => clamp(Math.round(value * factor), SCALE_MIN, SCALE_MAX))
+    setScaleY((value) => clamp(Math.round(value * factor), SCALE_MIN, SCALE_MAX))
+  }, [])
+
   const localReady = source === 'local'
   const ready = session.status === 'ready' && canonical && meta && page !== null
   const canSave = ready && localReady && session.dirty && errorCount === 0 && !busy
@@ -799,6 +804,7 @@ export default function BBoxReviewPage() {
         <Button variant="ghost" size="icon" aria-label="Shuffle colors" title="Shuffle colors" onClick={() => setShuffleSeed((s) => s + 1)}>
           <Shuffle />
         </Button>
+        <span className="hidden text-xs text-muted-foreground xl:inline">Scroll over the page to zoom · Alt+scroll to pan</span>
 
         <Separator orientation="vertical" className="h-5" />
 
@@ -948,6 +954,7 @@ export default function BBoxReviewPage() {
             onMoveBox={moveBox}
             onDrawBox={drawBox}
             onFrameChange={changeFrame}
+            onZoom={zoomBy}
           />
         )}
       </main>

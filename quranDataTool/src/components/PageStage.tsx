@@ -35,6 +35,8 @@ type PageStageProps = {
   onMoveBox: (sel: Selection, box: NormBBox) => void
   onDrawBox: (box: NormBBox) => void
   onFrameChange: (frame: Rect) => void
+  /** Wheel over the page zone: factor > 1 zooms in, < 1 zooms out. */
+  onZoom: (factor: number) => void
 }
 
 const LOUPE_SIZE = 180
@@ -81,6 +83,7 @@ export function PageStage({
   onMoveBox,
   onDrawBox,
   onFrameChange,
+  onZoom,
 }: PageStageProps) {
   const frame = rule?.frame ?? FULL_PAGE
   const containerRef = useRef<HTMLDivElement>(null)
@@ -102,6 +105,20 @@ export function PageStage({
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
+
+  // Wheel over the page zoom; Alt+wheel keeps normal scrolling.
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const onWheel = (event: WheelEvent) => {
+      if (event.altKey) return
+      event.preventDefault()
+      const factor = Math.min(1.2, Math.max(0.83, Math.exp(-event.deltaY * 0.0015)))
+      onZoom(factor)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [onZoom])
 
   const failed = failedSrc === src
   const width = (containerWidth * scaleX) / 100

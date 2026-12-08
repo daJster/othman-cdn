@@ -50,13 +50,17 @@ import {
   applyPageRule,
   defaultPageRule,
   fixAllOverlaps,
+  setPageBoxes,
+  unionBoxes,
   setAyahPage,
   setBox,
   type Selection,
 } from '@/lib/bboxEdit'
 import { buildPageOverlays } from '@/lib/overlays'
+import { loadImage, segmentPage, wordsInBox } from '@/lib/segment'
 import { useBBoxSession } from '@/hooks/useBBoxSession'
 import {
+  ayahsOnPage,
   pageBoxes,
   validateCanonical,
   type EditionMap,
@@ -83,6 +87,7 @@ const SOURCE_LABEL: Record<SourceId, string> = {
 export default function BBoxReviewPage() {
   const [source, setSource] = useState<SourceId>('remote')
   const [initOpen, setInitOpen] = useState(false)
+  const [action, setAction] = useState('')
   const [sourceRefresh, setSourceRefresh] = useState(0)
 
   const [sources, setSources] = useState<SourceInfo[]>([])
@@ -290,6 +295,71 @@ export default function BBoxReviewPage() {
     toast.success(`Pasted a box onto ${clip.surah}:${clip.ayah} (page ${entry.page_num}).`)
   }
 
+  const runSegmentation = async () => {
+    if (!canonical || !meta || page === null) return
+    setBusy(true)
+    try {
+      let active = rule
+      if (!active) {
+        active = defaultPageRule(canonical, page)
+        session.setRule(page, active)
+      }
+
+      const img = await loadImage(api.pageUrl(source, meta.name, page))
+      const seg = segmentPage(img, active.frame)
+      const ayat = ayahsOnPage(canonical, page).sort(
+        (a, b) => a.entry.absolute_number - b.entry.absolute_number
+      )
+      if (ayat.length === 0) {
+        toast.error('No ayat are assigned to this page.')
+        return
+      }
+      const wordCount = seg.words.length
+      // Header medallions can add leading groups; drop them to line up with the page's ayat.
+      const groups =
+        seg.groups.length > ayat.length
+          ? seg.groups.slice(seg.groups.length - ayat.length)
+          : seg.groups
+      const ornamentCount = seg.ornaments.length
+
+      if (groups.length === ayat.length) {
+        const applied = setPageBoxes(canonical, ayat, groups, active)
+        session.edit(() => fixAllOverlaps(applied, session.rules).canonical)
+        toast.success(
+          `Found ${ornamentCount} ayah ornaments: split the page into ${ayat.length} ayat and ${wordCount} word boxes.`
+        )
+      } else {
+        const claimed = new Set<string>()
+        const boxes = ayat.map(({ entry }) => {
+          const area = unionBoxes(entry.bboxes)
+          if (!area) return []
+          return wordsInBox(seg.words, area).filter((w) => {
+            const key = `${w.top.toFixed(4)}:${w.left.toFixed(4)}`
+            if (claimed.has(key)) return false
+            claimed.add(key)
+            return true
+          })
+        })
+        const usable = boxes.map((b, i) => (b.length > 0 ? b : ayat[i].entry.bboxes))
+        const applied = setPageBoxes(canonical, ayat, usable, active)
+        session.edit(() => fixAllOverlaps(applied, session.rules).canonical)
+        toast.info(
+          `Found ${ornamentCount} ornaments for ${ayat.length} ayat, so ayah boundaries were kept; split ${wordCount} words inside the existing ayah boxes and resolved overlaps.`
+        )
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const runAction = (value: string) => {
+    if (value === 'segment') void runSegmentation()
+    else if (value === 'fix') fixIt()
+    else if (value === 'reset-rule') createRule()
+  }
+
   const localReady = source === 'local'
   const ready = session.status === 'ready' && canonical && meta && page !== null
   const canSave = ready && localReady && session.dirty && errorCount === 0 && !busy
@@ -403,6 +473,26 @@ export default function BBoxReviewPage() {
         </Button>
         <h1 className="text-sm font-semibold tracking-tight">BBox review</h1>
         <Separator orientation="vertical" className="h-5" />
+
+        <Select
+          value={action}
+          onValueChange={(value) => {
+            setAction('')
+            runAction(value)
+          }}
+        >
+          <SelectTrigger size="sm" aria-label="Actions" className="w-28">
+            <SelectValue placeholder="Actions" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectLabel>Page actions</SelectLabel>
+              <SelectItem value="segment">Segment page</SelectItem>
+              <SelectItem value="fix">Fix overlaps</SelectItem>
+              <SelectItem value="reset-rule">Reset rule</SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
 
         <div className="flex items-center gap-1">
           <Select value={source} onValueChange={(v) => changeSource(v as SourceId)}>

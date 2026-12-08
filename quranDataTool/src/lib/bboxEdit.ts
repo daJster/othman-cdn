@@ -263,3 +263,42 @@ export function fixAllOverlaps(
   }
   return { canonical: doc, fixed, remaining }
 }
+
+export function unionBoxes(boxes: NormBBox[]): NormBBox | null {
+  if (boxes.length === 0) return null
+  return boxes.reduce((acc, b) => ({
+    top: Math.min(acc.top, b.top),
+    left: Math.min(acc.left, b.left),
+    bottom: Math.max(acc.bottom, b.bottom),
+    right: Math.max(acc.right, b.right),
+  }))
+}
+
+/** Replaces the boxes of several ayat on a page in one change. */
+export function setPageBoxes(
+  c: Canonical,
+  targets: Array<{ surah: string; ayah: string }>,
+  boxes: NormBBox[][],
+  rule: PageRule | null
+): Canonical {
+  const surahs: Canonical['surahs'] = {}
+  const byEntry = new Map<string, NormBBox[]>()
+  targets.forEach((t, i) => byEntry.set(`${t.surah}:${t.ayah}`, boxes[i] ?? []))
+
+  for (const [surah, data] of Object.entries(c.surahs)) {
+    const ayat: Record<string, AyahEntry> = {}
+    for (const [ayah, entry] of Object.entries(data.ayat)) {
+      const next = byEntry.get(`${surah}:${ayah}`)
+      if (!next) {
+        ayat[ayah] = entry
+        continue
+      }
+      ayat[ayah] = {
+        ...entry,
+        bboxes: next.map((b) => (rule ? constrainBox(b, rule) : normalizeBox(b))),
+      }
+    }
+    surahs[surah] = { ayat }
+  }
+  return { surahs }
+}

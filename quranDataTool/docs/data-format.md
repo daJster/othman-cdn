@@ -106,3 +106,30 @@ cannot be split horizontally. Pairs it cannot split are listed for manual work.
 `Ctrl+Z` undo, `Ctrl+Shift+Z` redo, `Ctrl+C` / `Ctrl+V` copy and paste a box
 (paste targets the same ayah and jumps to its page), `Ctrl+S` save local,
 `Ctrl+Shift+S` export, arrows change page, `Delete` removes the selected box.
+
+## 8. Actions menu and page segmentation
+
+The **Actions** select in the top bar runs page-level operations: **Segment page**,
+**Fix overlaps** and **Reset rule**.
+
+**Segment page** works inside the page rule frame (created from the current boxes
+if none exists):
+
+1. Ink mask from luminance, with continuous rows/columns (page ornaments and
+   borders) removed by projection.
+2. Text lines from the row profile, words from column gaps inside each line
+   (Arabic order: right to left).
+3. Ayah ornaments detected as saturated connected components whose bounding box
+   is small and near-square with a light centre (the medallion ring).
+4. Words are assigned to ayat by the ornament they follow. When the resulting
+   groups match the page's ayat, the ayah boxes are rebuilt from those groups.
+   Otherwise the ayah boundaries are kept and each existing ayah box is split
+   into word boxes instead; the toast reports which path ran.
+5. The result is passed through the overlap fixer in the same undo step, and
+   the page height rule is applied to every produced box.
+
+Limitations: ayah regrouping depends on medallion detection and can fail on
+editions whose ornaments are not coloured rings (for example dark-ink
+ornaments), in which case the word-splitting fallback is used. Word boxes follow
+the page fixed-height rule, so with a large height they can look taller than the
+text line. Everything is undoable and can be corrected by hand.
